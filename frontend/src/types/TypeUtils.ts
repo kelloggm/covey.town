@@ -5,6 +5,7 @@ import {
   ViewingArea,
   GameArea,
   ConnectFourGameState,
+  JukeboxArea,
 } from './CoveyTownSocket';
 
 /**
@@ -19,6 +20,10 @@ export function isConversationArea(interactable: Interactable): interactable is 
  */
 export function isViewingArea(interactable: Interactable): interactable is ViewingArea {
   return interactable.type === 'ViewingArea';
+}
+
+export function isJukeboxArea(interactable: Interactable): interactable is JukeboxArea {
+  return interactable.type === 'JukeboxArea';
 }
 
 export function isTicTacToeArea(

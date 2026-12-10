@@ -67,11 +67,9 @@ describe('TownsController integration tests', () => {
   }
 
   beforeAll(() => {
-    // Set the twilio tokens to dummy values so that the unit tests can run
-    process.env.TWILIO_API_AUTH_TOKEN = 'testing';
-    process.env.TWILIO_ACCOUNT_SID = 'ACtesting';
-    process.env.TWILIO_API_KEY_SID = 'testing';
-    process.env.TWILIO_API_KEY_SECRET = 'testing';
+    // Set the Agora credentials to dummy values so that the unit tests can run
+    process.env.AGORA_APP_ID = '0123456789abcdef0123456789abcdef';
+    process.env.AGORA_APP_CERTIFICATE = 'fedcba9876543210fedcba9876543210';
   });
 
   beforeEach(async () => {

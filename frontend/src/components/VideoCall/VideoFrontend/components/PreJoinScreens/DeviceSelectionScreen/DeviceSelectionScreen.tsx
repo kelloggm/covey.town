@@ -57,7 +57,7 @@ interface DeviceSelectionScreenProps {
 
 export default function DeviceSelectionScreen({ }: DeviceSelectionScreenProps) {
   const classes = useStyles();
-  const { getToken, isFetching } = useAppState();
+  const { isFetching } = useAppState();
   const { connect: videoConnect, isAcquiringLocalTracks, isConnecting } = useVideoContext();
   const disableButtons = isFetching || isAcquiringLocalTracks || isConnecting;
 

@@ -1,10 +1,11 @@
 import React from 'react';
 import AvatarIcon from '../../../../icons/AvatarIcon';
 import { makeStyles, Theme, Typography } from '@material-ui/core';
-import LocalAudioLevelIndicator from '../../../LocalAudioLevelIndicator/LocalAudioLevelIndicator';
-import { LocalVideoTrack } from 'twilio-video';
+import MicOffIcon from '../../../../icons/MicOffIcon';
+import { ICameraVideoTrack } from 'agora-rtc-sdk-ng';
 import VideoTrack from '../../../VideoTrack/VideoTrack';
 import useVideoContext from '../../../../hooks/useVideoContext/useVideoContext';
+import useLocalAudioToggle from '../../../../hooks/useLocalAudioToggle/useLocalAudioToggle';
 
 const useStyles = makeStyles((theme: Theme) => ({
   container: {
@@ -57,9 +58,10 @@ export default function LocalVideoPreview({ identity }: { identity: string }) {
   const classes = useStyles();
   const { localTracks } = useVideoContext();
 
-  const videoTrack = localTracks.find(
-    track => !track.name.includes('screen') && track.kind === 'video'
-  ) as LocalVideoTrack;
+  const [isAudioEnabled] = useLocalAudioToggle();
+  const videoTrack = localTracks.find(track => track.trackMediaType === 'video') as
+    | ICameraVideoTrack
+    | undefined;
 
   return (
     <div className={classes.container}>
@@ -75,7 +77,7 @@ export default function LocalVideoPreview({ identity }: { identity: string }) {
 
       <div className={classes.identityContainer}>
         <span className={classes.identity}>
-          <LocalAudioLevelIndicator />
+          {!isAudioEnabled && <MicOffIcon />}
           <Typography variant="body1" color="inherit" component="span">
             {identity}
           </Typography>

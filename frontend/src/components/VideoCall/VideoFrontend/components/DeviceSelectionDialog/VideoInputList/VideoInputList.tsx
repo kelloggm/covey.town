@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { DEFAULT_VIDEO_CONSTRAINTS, SELECTED_VIDEO_INPUT_KEY } from '../../../constants';
+import { SELECTED_VIDEO_INPUT_KEY } from '../../../constants';
 import { FormControl, MenuItem, Typography, Select } from '@material-ui/core';
-import { LocalVideoTrack } from 'twilio-video';
+import { ICameraVideoTrack } from 'agora-rtc-sdk-ng';
 import { makeStyles } from '@material-ui/core/styles';
 import VideoTrack from '../../VideoTrack/VideoTrack';
 import useDevices from '../../../hooks/useDevices/useDevices';
@@ -24,7 +24,9 @@ export default function VideoInputList() {
   const { videoInputDevices } = useDevices();
   const { localTracks } = useVideoContext();
 
-  const localVideoTrack = localTracks.find(track => track.kind === 'video') as LocalVideoTrack | undefined;
+  const localVideoTrack = localTracks.find(track => track.trackMediaType === 'video') as
+    | ICameraVideoTrack
+    | undefined;
   const mediaStreamTrack = useMediaStreamTrack(localVideoTrack);
   const [storedLocalVideoDeviceId, setStoredLocalVideoDeviceId] = useState(
     window.localStorage.getItem(SELECTED_VIDEO_INPUT_KEY)
@@ -36,10 +38,8 @@ export default function VideoInputList() {
     // to display the name of the selected device when it is changed while the users camera is off.
     setStoredLocalVideoDeviceId(newDeviceId);
     window.localStorage.setItem(SELECTED_VIDEO_INPUT_KEY, newDeviceId);
-    localVideoTrack?.restart({
-      ...(DEFAULT_VIDEO_CONSTRAINTS as {}),
-      deviceId: { exact: newDeviceId },
-    });
+    // Switches the camera without unpublishing: other players see the new camera right away
+    localVideoTrack?.setDevice(newDeviceId);
   }
 
   return (
@@ -71,7 +71,7 @@ export default function VideoInputList() {
           <Typography variant="subtitle2" gutterBottom>
             Video Input
           </Typography>
-          <Typography>{localVideoTrack?.mediaStreamTrack.label || 'No Local Video'}</Typography>
+          <Typography>{localVideoTrack?.getTrackLabel() || 'No Local Video'}</Typography>
         </>
       )}
     </div>

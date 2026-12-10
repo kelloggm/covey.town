@@ -10,7 +10,7 @@ import useVideoContext from '../../../hooks/useVideoContext/useVideoContext';
 export default function ToggleAudioButton(props: { disabled?: boolean; className?: string }) {
   const [isAudioEnabled, toggleAudioEnabled] = useLocalAudioToggle();
   const { localTracks } = useVideoContext();
-  const hasAudioTrack = localTracks.some(track => track.kind === 'audio');
+  const hasAudioTrack = localTracks.some(track => track.trackMediaType === 'audio');
 
   return (
     <Button

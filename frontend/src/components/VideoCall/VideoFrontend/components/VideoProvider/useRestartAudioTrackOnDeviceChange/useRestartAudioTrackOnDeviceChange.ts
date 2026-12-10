@@ -1,4 +1,4 @@
-import { LocalAudioTrack, LocalVideoTrack } from 'twilio-video';
+import AgoraRTC, { DeviceInfo, ICameraVideoTrack, IMicrophoneAudioTrack } from 'agora-rtc-sdk-ng';
 import { useEffect } from 'react';
 
 /*
@@ -10,20 +10,31 @@ import { useEffect } from 'react';
  * default audio device when it detects that the published audio device has been disconnected.
  */
 
-export default function useRestartAudioTrackOnDeviceChange(localTracks: (LocalAudioTrack | LocalVideoTrack)[]) {
-  const audioTrack = localTracks.find(track => track.kind === 'audio');
+export default function useRestartAudioTrackOnDeviceChange(
+  localTracks: (IMicrophoneAudioTrack | ICameraVideoTrack)[],
+) {
+  const audioTrack = localTracks.find(t => t.trackMediaType === 'audio') as
+    | IMicrophoneAudioTrack
+    | undefined;
 
   useEffect(() => {
-    const handleDeviceChange = () => {
-      if (audioTrack?.mediaStreamTrack.readyState === 'ended') {
-        audioTrack.restart({});
+    const handleDeviceChange = async (info: DeviceInfo) => {
+      if (
+        audioTrack &&
+        info.state === 'INACTIVE' &&
+        info.device.label === audioTrack.getTrackLabel()
+      ) {
+        const mics = await AgoraRTC.getMicrophones();
+        if (mics.length > 0) {
+          await audioTrack.setDevice(mics[0].deviceId);
+        }
       }
     };
 
-    navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange);
+    AgoraRTC.on('microphone-changed', handleDeviceChange);
 
     return () => {
-      navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange);
+      AgoraRTC.off('microphone-changed', handleDeviceChange);
     };
   }, [audioTrack]);
 }

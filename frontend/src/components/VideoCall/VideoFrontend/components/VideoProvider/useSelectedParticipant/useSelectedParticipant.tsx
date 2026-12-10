@@ -1,9 +1,13 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { Participant, Room } from 'twilio-video';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { IAgoraRTCRemoteUser } from 'agora-rtc-sdk-ng';
 
-type selectedParticipantContextType = [Participant | null, (participant: Participant) => void];
+/** The identity (player ID) of the participant the user clicked to pin, or null */
+type SelectedParticipantContextType = [string | null, (identity: string) => void];
 
-export const selectedParticipantContext = createContext<selectedParticipantContextType>(null!);
+export const selectedParticipantContext = createContext<SelectedParticipantContextType>([
+  null,
+  () => {},
+]);
 
 export default function useSelectedParticipant() {
   const [selectedParticipant, setSelectedParticipant] = useContext(selectedParticipantContext);
@@ -11,29 +15,31 @@ export default function useSelectedParticipant() {
 }
 
 type SelectedParticipantProviderProps = {
-  room: Room | null;
+  remoteUsers: IAgoraRTCRemoteUser[];
   children: React.ReactNode;
 };
 
-export function SelectedParticipantProvider({ room, children }: SelectedParticipantProviderProps) {
-  const [selectedParticipant, _setSelectedParticipant] = useState<Participant | null>(null);
-  const setSelectedParticipant = (participant: Participant) =>
-    _setSelectedParticipant(prevParticipant => (prevParticipant === participant ? null : participant));
+export function SelectedParticipantProvider({
+  remoteUsers,
+  children,
+}: SelectedParticipantProviderProps) {
+  const [selectedParticipant, setSelectedParticipantState] = useState<string | null>(null);
 
+  // Clicking the selected participant again un-selects them
+  const setSelectedParticipant = useCallback(
+    (identity: string) =>
+      setSelectedParticipantState(prevIdentity => (prevIdentity === identity ? null : identity)),
+    [],
+  );
+
+  // If the selected participant leaves the call, clear the selection
   useEffect(() => {
-    if (room) {
-      const onDisconnect = () => _setSelectedParticipant(null);
-      const handleParticipantDisconnected = (participant: Participant) =>
-        _setSelectedParticipant(prevParticipant => (prevParticipant === participant ? null : prevParticipant));
-
-      room.on('disconnected', onDisconnect);
-      room.on('participantDisconnected', handleParticipantDisconnected);
-      return () => {
-        room.off('disconnected', onDisconnect);
-        room.off('participantDisconnected', handleParticipantDisconnected);
-      };
-    }
-  }, [room]);
+    setSelectedParticipantState(prevIdentity =>
+      prevIdentity && !remoteUsers.some(user => String(user.uid) === prevIdentity)
+        ? null
+        : prevIdentity,
+    );
+  }, [remoteUsers]);
 
   return (
     <selectedParticipantContext.Provider value={[selectedParticipant, setSelectedParticipant]}>

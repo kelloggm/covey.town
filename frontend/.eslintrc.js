@@ -31,6 +31,7 @@ module.exports = {
   rules: {
     'prettier/prettier': 'error',
     'no-underscore-dangle': 0,
+    'import/extensions': ['error', 'ignorePackages', { ts: 'never', tsx: 'never' }],
     'no-param-reassign': 0,
     'no-restricted-syntax': 0,
     '@typescript-eslint/naming-convention': [

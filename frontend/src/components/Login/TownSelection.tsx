@@ -103,7 +103,7 @@ export default function TownSelection(): JSX.Element {
         await newController.connect();
         const videoToken = newController.providerVideoToken;
         assert(videoToken);
-        await videoConnect(videoToken);
+        await videoConnect(videoToken, newController.townID, newController.userID);
         setIsJoining(false);
         if (loadingToast) {
           toast.close(loadingToast);

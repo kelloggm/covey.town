@@ -1,6 +1,5 @@
 import React from 'react';
-import AudioLevelIndicator from '../../AudioLevelIndicator/AudioLevelIndicator';
-import { LocalAudioTrack } from 'twilio-video';
+import { IMicrophoneAudioTrack } from 'agora-rtc-sdk-ng';
 import { FormControl, MenuItem, Typography, Select, Grid } from '@material-ui/core';
 import { SELECTED_AUDIO_INPUT_KEY } from '../../../constants';
 import useDevices from '../../../hooks/useDevices/useDevices';
@@ -11,15 +10,16 @@ export default function AudioInputList() {
   const { audioInputDevices } = useDevices();
   const { localTracks } = useVideoContext();
 
-  const localAudioTrack = localTracks.find(track => track.kind === 'audio') as LocalAudioTrack;
+  const localAudioTrack = localTracks.find(track => track.trackMediaType === 'audio') as
+    | IMicrophoneAudioTrack
+    | undefined;
   const mediaStreamTrack = useMediaStreamTrack(localAudioTrack);
   const localAudioInputDeviceId = mediaStreamTrack?.getSettings().deviceId;
 
   function replaceTrack(newDeviceId: string) {
-    console.log(newDeviceId)
     window.localStorage.setItem(SELECTED_AUDIO_INPUT_KEY, newDeviceId);
-    localAudioTrack?.restart({ deviceId: { exact: newDeviceId } });
-    console.log(localAudioTrack)
+    // Switches the mic without unpublishing: other players keep hearing us, from the new device
+    localAudioTrack?.setDevice(newDeviceId);
   }
 
   return (
@@ -44,10 +44,9 @@ export default function AudioInputList() {
               </Select>
             </FormControl>
           ) : (
-            <Typography>{localAudioTrack?.mediaStreamTrack.label || 'No Local Audio'}</Typography>
+            <Typography>{localAudioTrack?.getTrackLabel() || 'No Local Audio'}</Typography>
           )}
         </div>
-        <AudioLevelIndicator audioTrack={localAudioTrack} color="black" />
       </Grid>
     </div>
   );

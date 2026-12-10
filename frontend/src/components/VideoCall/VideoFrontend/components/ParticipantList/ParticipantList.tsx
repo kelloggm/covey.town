@@ -1,13 +1,9 @@
 import { createStyles, makeStyles, Theme } from '@material-ui/core/styles';
-import clsx from 'clsx';
 import React from 'react';
 import { usePlayersInVideoCall } from '../../../../../classes/TownController';
-import TicTacToeAreaWrapper from '../../../../Town/interactables/TicTacToe/TicTacToeArea';
 import ViewingAreaVideo from '../../../../Town/interactables/ViewingAreaVideo';
-import useMainParticipant from '../../hooks/useMainParticipant/useMainParticipant';
+import useLocalParticipant from '../../hooks/useLocalParticipant/useLocalParticipant';
 import useParticipants, { ParticipantWithSlot } from '../../hooks/useParticipants/useParticipants';
-import useScreenShareParticipant from '../../hooks/useScreenShareParticipant/useScreenShareParticipant';
-import useVideoContext from '../../hooks/useVideoContext/useVideoContext';
 import Participant from '../Participant/Participant';
 import useSelectedParticipant from '../VideoProvider/useSelectedParticipant/useSelectedParticipant';
 
@@ -69,112 +65,45 @@ const useStyles = makeStyles((theme: Theme) =>
   }),
 );
 
+function participantSorter(x: ParticipantWithSlot, y: ParticipantWithSlot): number {
+  return x.slot - y.slot;
+}
+
 export default function ParticipantList() {
-  // const classes = useStyles();
-  const { room } = useVideoContext();
-  const localParticipant = room!.localParticipant;
+  const classes = useStyles();
+  const localParticipant = useLocalParticipant();
   const participants = useParticipants();
   const [selectedParticipant, setSelectedParticipant] = useSelectedParticipant();
-  const screenShareParticipant = useScreenShareParticipant();
-  const mainParticipant = useMainParticipant();
   const nearbyPlayers = usePlayersInVideoCall();
-  const isRemoteParticipantScreenSharing =
-    screenShareParticipant && screenShareParticipant !== localParticipant;
-
-  const classes = useStyles('fullwidth');
-  // if (participants.length === 0) return null; // Don't render this component if there are no remote participants.
-
-  // return (
-  //   <aside
-  //     className={clsx(classes.container, {
-  //       [classes.transparentBackground]: !isRemoteParticipantScreenSharing,
-  //     })}
-  //   >
-  //     <div className={classes.scrollContainer}>
-  //       <div className={classes.innerScrollContainer}>
-  //         <Participant participant={localParticipant} isLocalParticipant={true} />
-  //         {participants.map(participant => {
-  //           const isSelected = participant === selectedParticipant;
-  //           const hideParticipant =
-  //             participant === mainParticipant && participant !== screenShareParticipant && !isSelected;
-  //           return (
-  //             <Participant
-  //               key={participant.sid}
-  //               participant={participant}
-  //               isSelected={participant === selectedParticipant}
-  //               onClick={() => setSelectedParticipant(participant)}
-  //               hideParticipant={hideParticipant}
-  //             />
-  //           );
-  //         })}
-  //       </div>
-  //     </div>
-  //   </aside>
-  // );
-
-  function participantSorter(x: ParticipantWithSlot, y: ParticipantWithSlot): number {
-    return x.slot < y.slot ? -1 : x.slot === y.slot ? 0 : 1;
-  }
-
-  const participantsEl = (
-    <>
-      <Participant
-        participant={localParticipant}
-        isLocalParticipant
-        insideGrid={true}
-        // highlight={highlightedProfiles?.includes(localUserProfile.id) ?? false}
-        slot={0}
-      />
-      <ViewingAreaVideo />
-
-      {participants
-        .filter(p => nearbyPlayers.find(player => player.id == p.participant.identity))
-        .sort(participantSorter)
-        .map(participantWithSlot => {
-          const { participant } = participantWithSlot;
-          const isSelected = participant === selectedParticipant;
-          const hideParticipant =
-            participant === mainParticipant &&
-            participant !== screenShareParticipant &&
-            !isSelected &&
-            participants.length > 1;
-          const player = nearbyPlayers.find(p => p.id == participantWithSlot.participant.identity);
-          const remoteProfile = {
-            displayName: player ? player.userName : 'unknown',
-            id: participantWithSlot.participant.identity,
-          };
-          return (
-            <Participant
-              key={participant.sid}
-              // highlight={highlightedProfiles?.includes(participant.identity) ?? false}
-              participant={participant}
-              profile={remoteProfile}
-              isSelected={participant === selectedParticipant}
-              onClick={() => setSelectedParticipant(participant)}
-              hideParticipant={hideParticipant}
-              slot={participantWithSlot.slot}
-              insideGrid={false}
-            />
-          );
-        })}
-    </>
-  );
 
   return (
-    <main
-    // className={clsx(
-    //   classes.gridContainer,
-    //   {
-    //     [classes.transparentBackground]: true,
-    //   },
-    //   'participants-grid-container',
-    //   {
-    //     // "single-column": preferredMode === "sidebar" && props.gridView,
-    //     'single-column': false,
-    //   },
-    // )}
-    >
-      <div className={classes.gridInnerContainer}>{participantsEl}</div>
+    <main>
+      <div className={classes.gridInnerContainer}>
+        <Participant participant={localParticipant} insideGrid={true} slot={0} />
+        <ViewingAreaVideo />
+        {participants
+          // Only show players who are near us on the map (or in the same conversation area)
+          .filter(p => nearbyPlayers.find(player => player.id === p.participant.identity))
+          .sort(participantSorter)
+          .map(({ participant, slot }) => {
+            const player = nearbyPlayers.find(p => p.id === participant.identity);
+            const remoteProfile = {
+              displayName: player ? player.userName : 'unknown',
+              id: participant.identity,
+            };
+            return (
+              <Participant
+                key={participant.identity}
+                participant={participant}
+                profile={remoteProfile}
+                isSelected={participant.identity === selectedParticipant}
+                onClick={() => setSelectedParticipant(participant.identity)}
+                slot={slot}
+                insideGrid={false}
+              />
+            );
+          })}
+      </div>
     </main>
   );
 }

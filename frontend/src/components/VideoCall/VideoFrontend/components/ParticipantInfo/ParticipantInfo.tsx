@@ -1,19 +1,11 @@
 import React from 'react';
 import clsx from 'clsx';
 import { createStyles, makeStyles, Theme } from '@material-ui/core/styles';
-import { LocalAudioTrack, LocalVideoTrack, Participant, RemoteAudioTrack, RemoteVideoTrack } from 'twilio-video';
-
-import AudioLevelIndicator from '../AudioLevelIndicator/AudioLevelIndicator';
 import AvatarIcon from '../../icons/AvatarIcon';
-import NetworkQualityLevel from '../NetworkQualityLevel/NetworkQualityLevel';
+import MicOffIcon from '../../icons/MicOffIcon';
 import PinIcon from './PinIcon/PinIcon';
-import ScreenShareIcon from '../../icons/ScreenShareIcon';
 import Typography from '@material-ui/core/Typography';
-
-import useIsTrackSwitchedOff from '../../hooks/useIsTrackSwitchedOff/useIsTrackSwitchedOff';
-import usePublications from '../../hooks/usePublications/usePublications';
-import useTrack from '../../hooks/useTrack/useTrack';
-import useParticipantIsReconnecting from '../../hooks/useParticipantIsReconnecting/useParticipantIsReconnecting';
+import { VideoParticipant } from '../../types';
 import { UserProfile } from '../../../../../CoveyTypes';
 
 const useStyles = makeStyles((theme: Theme) =>
@@ -69,27 +61,6 @@ const useStyles = makeStyles((theme: Theme) =>
         },
       },
     },
-    reconnectingContainer: {
-      position: 'absolute',
-      top: 0,
-      right: 0,
-      bottom: 0,
-      left: 0,
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      background: 'rgba(40, 42, 43, 0.75)',
-      zIndex: 1,
-    },
-    screenShareIconContainer: {
-      background: 'rgba(0, 0, 0, 0.5)',
-      padding: '0.18em 0.3em',
-      marginRight: '0.3em',
-      display: 'flex',
-      '& path': {
-        fill: 'white',
-      },
-    },
     identity: {
       background: 'rgba(0, 0, 0, 0.5)',
       color: 'white',
@@ -121,12 +92,11 @@ const useStyles = makeStyles((theme: Theme) =>
 );
 
 interface ParticipantInfoProps {
-  participant: Participant;
+  participant: VideoParticipant;
   profile?: UserProfile;
   children: React.ReactNode;
   onClick?: () => void;
   isSelected?: boolean;
-  isLocalParticipant?: boolean;
   hideParticipant?: boolean;
   slot?: number;
   insideGrid: boolean;
@@ -138,25 +108,10 @@ export default function ParticipantInfo({
   onClick,
   isSelected,
   children,
-  isLocalParticipant,
   slot,
   insideGrid,
   hideParticipant,
 }: ParticipantInfoProps) {
-  const publications = usePublications(participant);
-
-  const audioPublication = publications.find(p => p.kind === 'audio');
-  const videoPublication = publications.find(p => !p.trackName.includes('screen') && p.kind === 'video');
-
-  const isVideoEnabled = Boolean(videoPublication);
-  const isScreenShareEnabled = publications.find(p => p.trackName.includes('screen'));
-
-  const videoTrack = useTrack(videoPublication);
-  const isVideoSwitchedOff = useIsTrackSwitchedOff(videoTrack as LocalVideoTrack | RemoteVideoTrack);
-
-  const audioTrack = useTrack(audioPublication) as LocalAudioTrack | RemoteAudioTrack | undefined;
-  const isParticipantReconnecting = useParticipantIsReconnecting(participant);
-
   const classes = useStyles();
 
   return (
@@ -171,34 +126,21 @@ export default function ParticipantInfo({
       data-cy-participant={participant.identity}
     >
       <div className={classes.infoContainer}>
-        <NetworkQualityLevel participant={participant} />
         <div className={classes.infoRowBottom}>
-          {isScreenShareEnabled && (
-            <span className={classes.screenShareIconContainer}>
-              <ScreenShareIcon />
-            </span>
-          )}
           <span className={classes.identity}>
-            <AudioLevelIndicator audioTrack={audioTrack} />
+            {!participant.hasAudio && <MicOffIcon />}
             <Typography variant="body1" className={classes.typeography} component="span">
               {profile ? profile.displayName : ''}
-              {isLocalParticipant && ' (You)'}
+              {participant.isLocal && ' (You)'}
             </Typography>
           </span>
         </div>
         <div>{isSelected && <PinIcon />}</div>
       </div>
       <div className={classes.innerContainer}>
-        {(!isVideoEnabled || isVideoSwitchedOff) && (
+        {!(participant.hasVideo && participant.videoTrack) && (
           <div className={classes.avatarContainer}>
             <AvatarIcon />
-          </div>
-        )}
-        {isParticipantReconnecting && (
-          <div className={classes.reconnectingContainer}>
-            <Typography variant="body1" className={classes.typeography}>
-              Reconnecting...
-            </Typography>
           </div>
         )}
         {children}

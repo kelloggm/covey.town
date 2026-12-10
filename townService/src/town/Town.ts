@@ -4,8 +4,8 @@ import { BroadcastOperator } from 'socket.io';
 import InvalidParametersError from '../lib/InvalidParametersError';
 import IVideoClient from '../lib/IVideoClient';
 import Player from '../lib/Player';
-import TwilioVideo from '../lib/TwilioVideo';
-import { isViewingArea } from '../TestUtils';
+import AgoraVideo from '../lib/AgoraVideo';
+import { isJukeboxArea, isViewingArea } from '../TestUtils';
 import {
   ChatMessage,
   ConversationArea as ConversationAreaModel,
@@ -23,6 +23,7 @@ import ConversationArea from './ConversationArea';
 import GameAreaFactory from './games/GameAreaFactory';
 import InteractableArea from './InteractableArea';
 import ViewingArea from './ViewingArea';
+import JukeboxArea from './JukeboxArea';
 
 /**
  * The Town class implements the logic for each town: managing the various events that
@@ -75,7 +76,7 @@ export default class Town {
   private _players: Player[] = [];
 
   /** The videoClient that this CoveyTown will use to provision video resources * */
-  private _videoClient: IVideoClient = TwilioVideo.getInstance();
+  private _videoClient: IVideoClient = AgoraVideo.getInstance();
 
   private _interactables: InteractableArea[] = [];
 
@@ -172,6 +173,22 @@ export default class Town {
       }
     });
 
+    // Set up a listener to process updates to interactables.
+    // A copy of the interactableUpdate event for ViewingAreas
+    // Created to support async calling for the Jukebox Audiua Rest API
+    // without interfering with other interatables
+    socket.on('interactableJukeboxUpdate', async (update: Interactable) => {
+      if (isJukeboxArea(update)) {
+        // No raw rebroadcast here: updateModel checks the report and broadcasts the
+        // server's state, so stale reports can't switch other clients back to an old song
+        const jukeboxArea = this._interactables.find(
+          eachInteractable => eachInteractable.id === update.id,
+        );
+        if (jukeboxArea) {
+          await (jukeboxArea as JukeboxArea).updateModel(update);
+        }
+      }
+    });
     // Set up a listener to process commands to interactables.
     // Dispatches commands to the appropriate interactable and sends the response back to the client
     socket.on('interactableCommand', (command: InteractableCommand & InteractableCommandBase) => {
@@ -214,6 +231,57 @@ export default class Town {
         });
       }
     });
+
+    // Set up a listener to process commands to interactables.
+    // Dispatches commands to the appropriate interactable and sends the response back to the client
+    //  This is copy and paste the same emit as above except this event is for jukebox commands because
+    //  the jukebox calls a REST API that needs to use async. Regular handleCommand() will not allow await.
+    //  This was deemed the best way to make necesarry space for the jukebox features without having to
+    //  redo how interactables handle commands across all interactables.
+    socket.on(
+      'jukeboxAsyncCommand',
+      async (command: InteractableCommand & InteractableCommandBase) => {
+        const interactable = this._interactables.find(
+          eachInteractable => eachInteractable.id === command.interactableID,
+        );
+        if (interactable) {
+          try {
+            const jukebox = <JukeboxArea>interactable;
+            const payload = await jukebox.handleJukeboxAsyncCommand(command, newPlayer);
+            socket.emit('commandResponse', {
+              commandID: command.commandID,
+              interactableID: command.interactableID,
+              isOK: true,
+              payload,
+            });
+          } catch (err) {
+            if (err instanceof InvalidParametersError) {
+              socket.emit('commandResponse', {
+                commandID: command.commandID,
+                interactableID: command.interactableID,
+                isOK: false,
+                error: err.message,
+              });
+            } else {
+              logError(err);
+              socket.emit('commandResponse', {
+                commandID: command.commandID,
+                interactableID: command.interactableID,
+                isOK: false,
+                error: 'Unknown error',
+              });
+            }
+          }
+        } else {
+          socket.emit('commandResponse', {
+            commandID: command.commandID,
+            interactableID: command.interactableID,
+            isOK: false,
+            error: `No such interactable ${command.interactableID}`,
+          });
+        }
+      },
+    );
     return newPlayer;
   }
 
@@ -411,7 +479,11 @@ export default class Town {
       .map(eachViewingAreaObject =>
         ViewingArea.fromMapObject(eachViewingAreaObject, this._broadcastEmitter),
       );
-
+    const jukeboxAreas = objectLayer.objects
+      .filter(eachObject => eachObject.type === 'JukeboxArea')
+      .map(eachJukeboxAreaObject =>
+        JukeboxArea.fromMapObject(eachJukeboxAreaObject, this._broadcastEmitter),
+      );
     const conversationAreas = objectLayer.objects
       .filter(eachObject => eachObject.type === 'ConversationArea')
       .map(eachConvAreaObj =>
@@ -425,7 +497,8 @@ export default class Town {
     this._interactables = this._interactables
       .concat(viewingAreas)
       .concat(conversationAreas)
-      .concat(gameAreas);
+      .concat(gameAreas)
+      .concat(jukeboxAreas);
     this._validateInteractables();
   }
 

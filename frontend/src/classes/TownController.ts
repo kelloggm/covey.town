@@ -1,9 +1,8 @@
 import assert from 'assert';
-import { generateKey } from 'crypto';
 import EventEmitter from 'events';
 import _ from 'lodash';
 import { nanoid } from 'nanoid';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
 import TypedEmitter from 'typed-emitter';
 import Interactable from '../components/Town/Interactable';
@@ -32,6 +31,7 @@ import {
   isConversationArea,
   isTicTacToeArea,
   isViewingArea,
+  isJukeboxArea,
 } from '../types/TypeUtils';
 import ConnectFourAreaController from './interactable/ConnectFourAreaController';
 import ConversationAreaController from './interactable/ConversationAreaController';
@@ -42,6 +42,7 @@ import InteractableAreaController, {
 } from './interactable/InteractableAreaController';
 import TicTacToeAreaController from './interactable/TicTacToeAreaController';
 import ViewingAreaController from './interactable/ViewingAreaController';
+import JukeboxAreaController from './interactable/JukeboxAreaController';
 import PlayerController from './PlayerController';
 
 const CALCULATE_NEARBY_PLAYERS_DELAY_MS = 300;
@@ -339,6 +340,13 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
     return ret as GameAreaController<GameState, GameEventTypes>[];
   }
 
+  public get jukeboxAreas(): JukeboxAreaController[] {
+    const ret = this._interactableControllers.filter(
+      eachInteractable => eachInteractable instanceof JukeboxAreaController,
+    );
+    return ret as JukeboxAreaController[];
+  }
+
   /**
    * Begin interacting with an interactable object. Emits an event to all listeners.
    * @param interactedObj
@@ -514,6 +522,7 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
       commandID: nanoid(),
       interactableID: interactableID,
     };
+    console.log('Here is ID: %s', interactableID);
     return new Promise((resolve, reject) => {
       const watchdog = setTimeout(() => {
         reject('Command timed out');
@@ -531,7 +540,11 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
         }
       };
       this._socket.on('commandResponse', ackListener);
-      this._socket.emit('interactableCommand', commandMessage);
+      if (interactableID === 'Jukebox') {
+        this._socket.emit('jukeboxAsyncCommand', commandMessage);
+      } else {
+        this._socket.emit('interactableCommand', commandMessage);
+      }
     });
   }
 
@@ -614,6 +627,7 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
 
         this._interactableControllers = [];
         initialData.interactables.forEach(eachInteractable => {
+          console.log('CREATED HERE %s', eachInteractable.id);
           if (isConversationArea(eachInteractable)) {
             this._interactableControllers.push(
               ConversationAreaController.fromConversationAreaModel(
@@ -623,6 +637,10 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
             );
           } else if (isViewingArea(eachInteractable)) {
             this._interactableControllers.push(new ViewingAreaController(eachInteractable));
+          } else if (isJukeboxArea(eachInteractable)) {
+            this._interactableControllers.push(
+              new JukeboxAreaController(eachInteractable.id, eachInteractable, this),
+            );
           } else if (isTicTacToeArea(eachInteractable)) {
             this._interactableControllers.push(
               new TicTacToeAreaController(eachInteractable.id, eachInteractable, this),
@@ -701,6 +719,15 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
    */
   public emitViewingAreaUpdate(viewingArea: ViewingAreaController) {
     this._socket.emit('interactableUpdate', viewingArea.toInteractableAreaModel());
+  }
+
+  /**
+   * Emit a jukebox area update to the townService
+   * @param jukeobxArea The Jukebox Area Controller that is updated and should be emitted
+   *    with the event
+   */
+  public emitJukeboxAreaUpdate(jukeboxArea: JukeboxAreaController) {
+    this._socket.emit('interactableJukeboxUpdate', jukeboxArea.toInteractableAreaModel());
   }
 
   /**
@@ -784,7 +811,15 @@ export function useInteractableAreaController<T>(interactableAreaID: string): T 
     if (viewingAreaController) {
       return viewingAreaController as unknown as T;
     }
-    throw new Error(`Requested interactable area ${interactableAreaID} does not exist`);
+    if (!viewingAreaController) {
+      const jukeboxAreaController = townController.jukeboxAreas.find(
+        eachArea => eachArea.id == interactableAreaID,
+      );
+      if (jukeboxAreaController) {
+        return jukeboxAreaController as unknown as T;
+      }
+      throw new Error(`Requested interactable area ${interactableAreaID} does not exist`);
+    }
   }
   return gameAreaController as unknown as T;
 }
@@ -869,7 +904,11 @@ export function useActiveInteractableAreasSortedByOccupancyAndName(): GenericInt
 
   const [interactableAreas, setInteractableAreas] = useState<InteractableAreaReadAheadOccupancy[]>(
     (townController.gameAreas as GenericInteractableAreaController[])
-      .concat(townController.conversationAreas, townController.viewingAreas)
+      .concat(
+        townController.conversationAreas,
+        townController.viewingAreas,
+        townController.jukeboxAreas,
+      )
       .filter(eachArea => eachArea.isActive())
       .map(area => ({ area, occupancy: area.occupants.length })),
   );
@@ -891,6 +930,7 @@ export function useActiveInteractableAreasSortedByOccupancyAndName(): GenericInt
       const allAreas = (townController.gameAreas as GenericInteractableAreaController[]).concat(
         townController.conversationAreas,
         townController.viewingAreas,
+        townController.jukeboxAreas,
       );
       const activeAreas = allAreas.filter(eachArea => eachArea.isActive());
       // Update the areas, *and* the occupancy listeners by comparing the new set of areas to the old set

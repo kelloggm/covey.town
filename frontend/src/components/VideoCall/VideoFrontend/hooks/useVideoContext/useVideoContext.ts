@@ -1,8 +1,8 @@
 import { useContext } from 'react';
-import { VideoContext } from '../../components/VideoProvider';
+import { videoContext } from '../../components/VideoProvider';
 
 export default function useVideoContext() {
-  const context = useContext(VideoContext);
+  const context = useContext(videoContext);
   if (!context) {
     throw new Error('useVideoContext must be used within a VideoProvider');
   }

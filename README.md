@@ -8,7 +8,7 @@ You can view our reference deployment of the app at [app.covey.town](https://app
 
 The figure above depicts the high-level architecture of Covey.Town.
 The frontend client (in the `frontend` directory of this repository) uses the [PhaserJS Game Library](https://phaser.io) to create a 2D game interface, using tilemaps and sprites.
-The frontend implements video chat using the [Twilio Programmable Video](https://www.twilio.com/docs/video) API, and that aspect of the interface relies heavily on [Twilio's React Starter App](https://github.com/twilio/twilio-video-app-react). Twilio's React Starter App is packaged and reused under the Apache License, 2.0.
+The frontend implements video chat using [Agora's Video SDK for Web](https://docs.agora.io/en/video-calling/overview/product-overview) (`agora-rtc-sdk-ng`). The video interface was originally built on [Twilio's React Starter App](https://github.com/twilio/twilio-video-app-react), which is packaged and reused under the Apache License, 2.0; its media layer has since been rewritten to use Agora.
 
 A backend service (in the `townService` directory) implements the application logic: tracking which "towns" are available to be joined, and the state of each of those towns.
 
@@ -18,19 +18,23 @@ Running the application locally entails running both the backend service and a f
 
 ### Setting up the backend
 
-To run the backend, you will need a Twilio account. Twilio provides new accounts with $15 of credit, which is more than enough to get started.
-To create an account and configure your local environment:
+To run the app, you will need an Agora account. Agora's free tier includes 10,000 minutes per month, which is more than enough for development.
 
-1. Go to [Twilio](https://www.twilio.com/) and create an account. You do not need to provide a credit card to create a trial account.
-2. Create an API key and secret (select "API Keys" on the left under "Settings")
-3. Create a `.env` file in the `townService` directory, setting the values as follows:
+1. Go to the [Agora Console](https://console.agora.io/) and create an account.
+2. Create a new project. When asked for an authentication mode, choose **Secured mode: APP ID + Token**.
+3. Open the project's configuration and copy its **App ID** and **Primary Certificate**.
+4. To create an Audius API Key go to [Audius Plans](https://api.audius.co/plans) and create an account.
+5. Afterwards click **Create API Key** and your API and Bearer token will be available.
+4. Create a `.env` file in the `townService` directory (you can copy `townService/.env.example`), setting the values as follows:
 
-| Config Value            | Description                               |
-| ----------------------- | ----------------------------------------- |
-| `TWILIO_ACCOUNT_SID`    | Visible on your twilio account dashboard. |
-| `TWILIO_API_KEY_SID`    | The SID of the new API key you created.   |
-| `TWILIO_API_KEY_SECRET` | The secret for the API key you created.   |
-| `TWILIO_API_AUTH_TOKEN` | Visible on your twilio account dashboard. |
+| Config Value              | Description                                                 |
+| ------------------------- | ----------------------------------------------------------- |
+| `AGORA_APP_ID`            | Your Agora project's App ID.                                |
+| `AGORA_APP_CERTIFICATE`   | Your Agora project's Primary Certificate. Keep this secret. |
+| `AUDIUS_API_KEY`          | Audius API key, used by the Jukebox.                        |
+| `AUDIUS_API_BEARER_TOKEN` | Audius API bearer token, used by the Jukebox.               |
+
+The backend uses the certificate to create a short-lived token for each player who joins a town. If either Agora value is missing, towns still load but video will not connect.
 
 ### Starting the backend
 
@@ -39,10 +43,17 @@ The backend will automatically restart if you change any of the files in the `to
 
 ### Configuring the frontend
 
-Create a `.env` file in the `frontend` directory, with the line: `NEXT_PUBLIC_TOWNS_SERVICE_URL=http://localhost:8081` (if you deploy the towns service to another location, put that location here instead)
+Create a `.env` file in the `frontend` directory with these lines (if you deploy the towns service somewhere else, use that location instead):
+
+```
+NEXT_PUBLIC_TOWNS_SERVICE_URL=http://localhost:8081
+NEXT_PUBLIC_AGORA_APP_ID=<the same App ID as above>
+```
+
+The App ID is not secret, so it is safe for the browser to see it. Never put the certificate in the frontend.
 
 For ease of debugging, you might also set the environmental variable `NEXT_PUBLIC_TOWN_DEV_MODE=true`. When set to `true`, the frontend will
-automatically connect to the town with the friendly name "DEBUG_TOWN" (creating one if needed), and will *not* try to connect to the Twilio API. This is useful if you want to quickly test changes to the frontend (reloading the page and re-acquiring video devices can be much slower than re-loading without Twilio).
+automatically connect to the town with the friendly name "DEBUG_TOWN" (creating one if needed), and will *not* try to connect to Agora. This is useful if you want to quickly test changes to the frontend (reloading the page and re-acquiring video devices can be much slower than re-loading without video).
 
 ### Running the frontend
 

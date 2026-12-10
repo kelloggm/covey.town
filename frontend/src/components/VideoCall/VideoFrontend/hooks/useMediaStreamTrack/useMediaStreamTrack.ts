@@ -1,24 +1,26 @@
 import { useState, useEffect } from 'react';
-import { AudioTrack, VideoTrack } from 'twilio-video';
+import { ILocalTrack } from 'agora-rtc-sdk-ng';
+import { IAudioTrack, IVideoTrack } from '../../types';
 
 /*
- * This hook allows components to reliably use the 'mediaStreamTrack' property of
- * an AudioTrack or a VideoTrack. Whenever 'localTrack.restart(...)' is called, it
- * will replace the mediaStreamTrack property of the localTrack, but the localTrack
- * object will stay the same. Therefore this hook is needed in order for components
- * to rerender in response to the mediaStreamTrack changing.
+ * This hook allows components to reliably use the browser MediaStreamTrack behind an Agora track.
+ * When a local track switches devices (track.setDevice(...)), Agora replaces the underlying
+ * MediaStreamTrack but keeps the same track object, and emits 'track-updated'. This hook
+ * re-renders components when that happens. Remote tracks never change their MediaStreamTrack.
  */
-export default function useMediaStreamTrack(track?: AudioTrack | VideoTrack) {
-  const [mediaStreamTrack, setMediaStreamTrack] = useState(track?.mediaStreamTrack);
+export default function useMediaStreamTrack(track?: IAudioTrack | IVideoTrack) {
+  const [mediaStreamTrack, setMediaStreamTrack] = useState(track?.getMediaStreamTrack());
 
   useEffect(() => {
-    setMediaStreamTrack(track?.mediaStreamTrack);
+    setMediaStreamTrack(track?.getMediaStreamTrack());
 
     if (track) {
-      const handleStarted = () => setMediaStreamTrack(track.mediaStreamTrack);
-      track.on('started', handleStarted);
+      const handleUpdated = (newTrack: MediaStreamTrack) => setMediaStreamTrack(newTrack);
+      // Only local tracks emit 'track-updated'; on remote tracks this listener simply never fires
+      const localTrack = track as ILocalTrack;
+      localTrack.on('track-updated', handleUpdated);
       return () => {
-        track.off('started', handleStarted);
+        localTrack.off('track-updated', handleUpdated);
       };
     }
   }, [track]);

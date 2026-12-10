@@ -17,7 +17,7 @@ export type TownJoinResponse = {
   interactables: TypedInteractable[];
 }
 
-export type InteractableType = 'ConversationArea' | 'ViewingArea' | 'TicTacToeArea' | 'ConnectFourArea';
+export type InteractableType = 'ConversationArea' | 'ViewingArea' | 'TicTacToeArea' | 'ConnectFourArea' | 'JukeboxArea';
 export interface Interactable {
   type: InteractableType;
   id: InteractableID;
@@ -72,6 +72,17 @@ export interface ViewingArea extends Interactable {
   video?: string;
   isPlaying: boolean;
   elapsedTimeSec: number;
+}
+
+export interface JukeboxArea extends Interactable{
+  songURL: string | undefined;
+  currentSongVotedFor: boolean;
+  elapsedTimeSec: number;
+  queue: JukeboxSong[];
+  hostID: PlayerID | undefined;
+  votingEnabled: boolean;
+  voteTally: Record<string, number>;
+  songEnded: boolean;
 }
 
 export type GameStatus = 'IN_PROGRESS' | 'WAITING_TO_START' | 'OVER' | 'WAITING_FOR_PLAYERS';
@@ -194,6 +205,27 @@ export interface GameArea<T extends GameState> extends Interactable {
   history: GameResult[];
 }
 
+/**
+ * Jukebox search response; an array of tracks returned after a user query
+ */
+export interface JukeboxSearchResponse{
+  tracklist: Array<JukeboxSong>
+}
+
+/**
+ * A single song in the Jukebox; tracks with their artwork, track ID, artist name, and song title.
+ * Duration measured in seconds
+ */
+export interface JukeboxSong{
+  artwork?: string | undefined;
+  trackID: string;
+  artistName: string;
+  songTitle: string;
+  duration: number;
+}
+
+export type JukeboxVoteType = "Yes" | "No";
+
 export type CommandID = string;
 
 /**
@@ -216,7 +248,8 @@ interface InteractableCommandBase {
   type: string;
 }
 
-export type InteractableCommand =  ViewingAreaUpdateCommand | JoinGameCommand | GameMoveCommand<TicTacToeMove> | GameMoveCommand<ConnectFourMove> | StartGameCommand | LeaveGameCommand;
+export type InteractableCommand = JukeboxVote | JukeboxClaimHost | JukeboxReleaseHost | JukeboxSetVoting | JukeboxPopQueue | JukeboxQueue | JukeboxSearch | JukeboxPlay | ViewingAreaUpdateCommand | JoinGameCommand | GameMoveCommand<TicTacToeMove> | GameMoveCommand<ConnectFourMove> | StartGameCommand | LeaveGameCommand;
+
 export interface ViewingAreaUpdateCommand  {
   type: 'ViewingAreaUpdate';
   update: ViewingArea;
@@ -237,11 +270,53 @@ export interface GameMoveCommand<MoveType> {
   gameID: GameInstanceID;
   move: MoveType;
 }
+export interface JukeboxPlay {
+  type: 'JukeboxPlay';
+  trackID: string;
+}
+export interface JukeboxSearch {
+  type: 'JukeboxSearch';
+  query: string;
+}
+export interface JukeboxQueue {
+  type: 'JukeboxQueue';
+  track: JukeboxSong;
+}
+export interface JukeboxPopQueue {
+  type: 'JukeboxPopQueue';
+}
+
+export interface JukeboxVote {
+  type: 'JukeboxVote';
+  vote: JukeboxVoteType;
+  playerID: PlayerID;
+}
+export interface JukeboxClaimHost {
+  type: 'JukeboxClaimHost';
+}
+
+export interface JukeboxReleaseHost{
+  type: 'JukeboxReleaseHost';
+}
+
+export interface JukeboxSetVoting {
+  type: 'JukeboxSetVoting';
+  enabled: boolean;
+
+}
 export type InteractableCommandReturnType<CommandType extends InteractableCommand> = 
   CommandType extends JoinGameCommand ? { gameID: string}:
   CommandType extends ViewingAreaUpdateCommand ? undefined :
   CommandType extends GameMoveCommand<TicTacToeMove> ? undefined :
   CommandType extends LeaveGameCommand ? undefined :
+  CommandType extends JukeboxPlay ? undefined :
+  CommandType extends JukeboxSearch ? { response: JukeboxSearchResponse } :
+  CommandType extends JukeboxClaimHost ? undefined :
+  CommandType extends JukeboxReleaseHost ? undefined :
+  CommandType extends JukeboxSetVoting ? undefined :
+  CommandType extends JukeboxQueue ? undefined:
+  CommandType extends JukeboxPopQueue ? undefined:
+  CommandType extends JukeboxVote ? undefined:
   never;
 
 export type InteractableCommandResponse<MessageType> = {
@@ -267,5 +342,7 @@ export interface ClientToServerEvents {
   chatMessage: (message: ChatMessage) => void;
   playerMovement: (movementData: PlayerLocation) => void;
   interactableUpdate: (update: Interactable) => void;
+  interactableJukeboxUpdate: (update: Interactable) => void;
   interactableCommand: (command: InteractableCommand & InteractableCommandBase) => void;
+  jukeboxAsyncCommand: (command: InteractableCommand & InteractableCommandBase) => void;
 }

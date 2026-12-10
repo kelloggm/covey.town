@@ -1,18 +1,10 @@
-import { LocalAudioTrack } from 'twilio-video';
-import { useCallback } from 'react';
-import useIsTrackEnabled from '../useIsTrackEnabled/useIsTrackEnabled';
 import useVideoContext from '../useVideoContext/useVideoContext';
 
+/*
+ * Mute/unmute our microphone. The state lives in VideoProvider (see isAudioEnabled there) so that
+ * every button and icon using this hook stays in agreement.
+ */
 export default function useLocalAudioToggle() {
-  const { localTracks } = useVideoContext();
-  const audioTrack = localTracks.find(track => track.kind === 'audio') as LocalAudioTrack;
-  const isEnabled = useIsTrackEnabled(audioTrack);
-
-  const toggleAudioEnabled = useCallback(() => {
-    if (audioTrack) {
-      audioTrack.isEnabled ? audioTrack.disable() : audioTrack.enable();
-    }
-  }, [audioTrack]);
-
-  return [isEnabled, toggleAudioEnabled] as const;
+  const { isAudioEnabled, toggleAudioEnabled } = useVideoContext();
+  return [isAudioEnabled, toggleAudioEnabled] as const;
 }

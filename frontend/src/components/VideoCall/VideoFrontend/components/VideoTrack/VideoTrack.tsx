@@ -1,10 +1,10 @@
 import React, { useRef, useEffect } from 'react';
-import { IVideoTrack } from '../../types';
 import { styled } from '@material-ui/core/styles';
-import { Track } from 'twilio-video';
+import { IVideoTrack } from '../../types';
 import useMediaStreamTrack from '../../hooks/useMediaStreamTrack/useMediaStreamTrack';
-import useVideoTrackDimensions from '../../hooks/useVideoTrackDimensions/useVideoTrackDimensions';
 
+// Styled components are used as JSX tags, which must be capitalized
+// eslint-disable-next-line @typescript-eslint/naming-convention
 const Video = styled('video')({
   width: '100%',
   height: '100%',
@@ -13,42 +13,40 @@ const Video = styled('video')({
 interface VideoTrackProps {
   track: IVideoTrack;
   isLocal?: boolean;
-  priority?: Track.Priority | null;
 }
 
-export default function VideoTrack({ track, isLocal, priority }: VideoTrackProps) {
-  const ref = useRef<HTMLVideoElement>(null!);
+/*
+ * Renders an Agora video track in our own <video> element, using the browser MediaStreamTrack
+ * behind it. We don't use Agora's track.play(element): a track can only play in one place at a
+ * time that way, but the local camera is shown in several places at once (the pre-join preview,
+ * our tile in the grid, and the settings dialog).
+ */
+export default function VideoTrack({ track, isLocal }: VideoTrackProps) {
+  const ref = useRef<HTMLVideoElement>(null);
   const mediaStreamTrack = useMediaStreamTrack(track);
-  const dimensions = useVideoTrackDimensions(track);
-  const isPortrait = (dimensions?.height ?? 0) > (dimensions?.width ?? 0);
 
   useEffect(() => {
     const el = ref.current;
-    el.muted = true;
-    if (track.setPriority && priority) {
-      track.setPriority(priority);
+    if (!el || !mediaStreamTrack) {
+      return;
     }
-    track.attach(el);
+    el.muted = true;
+    el.srcObject = new MediaStream([mediaStreamTrack]);
+    el.play().catch(() => {
+      // Autoplay can be refused until the user interacts with the page; the video starts
+      // as soon as they do, so there is nothing to report here.
+    });
     return () => {
-      track.detach(el);
-
-      // This addresses a Chrome issue where the number of WebMediaPlayers is limited.
-      // See: https://github.com/twilio/twilio-video.js/issues/1528
       el.srcObject = null;
-
-      if (track.setPriority && priority) {
-        // Passing `null` to setPriority will set the track's priority to that which it was published with.
-        track.setPriority(null);
-      }
     };
-  }, [track, priority]);
+  }, [mediaStreamTrack]);
 
-  // The local video track is mirrored if it is not facing the environment.
+  // The local camera is mirrored, like a mirror, unless it is facing away from the user
   const isFrontFacing = mediaStreamTrack?.getSettings().facingMode !== 'environment';
   const style = {
     transform: isLocal && isFrontFacing ? 'rotateY(180deg)' : '',
-    objectFit: isPortrait || track.name.includes('screen') ? ('contain' as const) : ('cover' as const),
+    objectFit: 'cover' as const,
   };
 
-  return <Video ref={ref} style={style} />;
+  return <Video ref={ref} style={style} playsInline />;
 }

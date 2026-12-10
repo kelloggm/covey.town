@@ -1,32 +1,33 @@
-import { useEffect, useRef } from 'react';
-import { AudioTrack as IAudioTrack } from 'twilio-video';
+import { useEffect } from 'react';
+import { IRemoteAudioTrack } from 'agora-rtc-sdk-ng';
 import { useAppState } from '../../state';
 
 interface AudioTrackProps {
-  track: IAudioTrack;
+  track: IRemoteAudioTrack;
 }
 
+/*
+ * Plays a remote participant's audio. Renders nothing visible.
+ * Only use this for remote tracks: playing our own mic back would echo.
+ */
 export default function AudioTrack({ track }: AudioTrackProps) {
   const { activeSinkId } = useAppState();
-  const audioEl = useRef<HTMLAudioElement>();
 
   useEffect(() => {
-    audioEl.current = track.attach();
-    audioEl.current.setAttribute('data-cy-audio-track-name', track.name);
-    document.body.appendChild(audioEl.current);
-    return () =>
-      track.detach().forEach(el => {
-        el.remove();
-
-        // This addresses a Chrome issue where the number of WebMediaPlayers is limited.
-        // See: https://github.com/twilio/twilio-video.js/issues/1528
-        el.srcObject = null;
-      });
+    track.play();
+    return () => {
+      track.stop();
+    };
   }, [track]);
 
+  // Route the audio to the speaker chosen in the settings dialog
   useEffect(() => {
-    audioEl.current?.setSinkId?.(activeSinkId);
-  }, [activeSinkId]);
+    if (activeSinkId) {
+      track.setPlaybackDevice(activeSinkId).catch(() => {
+        // Not every browser can choose an output device; the default speaker is used instead
+      });
+    }
+  }, [track, activeSinkId]);
 
   return null;
 }

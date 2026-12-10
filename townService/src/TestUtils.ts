@@ -23,6 +23,7 @@ import {
   SocketData,
   TownEmitter,
   ViewingArea,
+  JukeboxArea,
 } from './types/CoveyTownSocket';
 
 /**
@@ -207,6 +208,10 @@ export function expectArraysToContainSameMembers<T>(actual: T[], expected: T[]):
 
 export function isViewingArea(interactable: Interactable): interactable is ViewingArea {
   return 'isPlaying' in interactable;
+}
+
+export function isJukeboxArea(interactable: Interactable): interactable is JukeboxArea {
+  return 'songEnded' in interactable;
 }
 
 export function isConversationArea(interactable: Interactable): interactable is ConversationArea {

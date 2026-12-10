@@ -1,33 +1,53 @@
-import { LocalVideoTrack } from 'twilio-video';
+import { ICameraVideoTrack } from 'agora-rtc-sdk-ng';
 import { useCallback, useState } from 'react';
 import useVideoContext from '../useVideoContext/useVideoContext';
 
+/*
+ * Turn our camera on or off. "Off" fully releases the camera (so its light turns off) rather
+ * than just muting it; "on" creates a new camera track and publishes it.
+ */
 export default function useLocalVideoToggle() {
-  const { room, localTracks, getLocalVideoTrack, removeLocalVideoTrack, onError } = useVideoContext();
-  const localParticipant = room?.localParticipant;
-  const videoTrack = localTracks.find(
-    track => !track.name.includes('screen') && track.kind === 'video'
-  ) as LocalVideoTrack;
-  const [isPublishing, setIspublishing] = useState(false);
+  const { room, localTracks, getLocalVideoTrack, removeLocalVideoTrack, isSharingScreen, onError } =
+    useVideoContext();
+  const videoTrack = localTracks.find(track => track.trackMediaType === 'video') as
+    | ICameraVideoTrack
+    | undefined;
+  const [isPublishing, setIsPublishing] = useState(false);
 
-  const toggleVideoEnabled = useCallback(() => {
-    if (!isPublishing) {
-      if (videoTrack) {
-        const localTrackPublication = localParticipant?.unpublishTrack(videoTrack);
-        // TODO: remove when SDK implements this event. See: https://issues.corp.twilio.com/browse/JSDK-2592
-        localParticipant?.emit('trackUnpublished', localTrackPublication);
-        removeLocalVideoTrack();
-      } else {
-        setIspublishing(true);
-        getLocalVideoTrack()
-          .then((track: LocalVideoTrack) => localParticipant?.publishTrack(track, { priority: 'low' }))
-          .catch(onError)
-          .finally(() => {
-            setIspublishing(false);
-          });
+  const toggleVideoEnabled = useCallback(async () => {
+    if (isPublishing) {
+      return;
+    }
+    if (videoTrack) {
+      // While screen sharing, the camera is already unpublished (the screen took its place)
+      if (room && !isSharingScreen) {
+        await room.unpublish(videoTrack);
+      }
+      removeLocalVideoTrack();
+    } else {
+      setIsPublishing(true);
+      try {
+        const track = await getLocalVideoTrack();
+        // Agora allows one published video track per client, so while screen sharing we only
+        // create the camera track; useScreenShareToggle republishes it when sharing stops.
+        if (room && !isSharingScreen) {
+          await room.publish(track);
+        }
+      } catch (error) {
+        onError(error as Error);
+      } finally {
+        setIsPublishing(false);
       }
     }
-  }, [videoTrack, localParticipant, getLocalVideoTrack, isPublishing, onError, removeLocalVideoTrack]);
+  }, [
+    videoTrack,
+    room,
+    isSharingScreen,
+    getLocalVideoTrack,
+    isPublishing,
+    onError,
+    removeLocalVideoTrack,
+  ]);
 
   return [!!videoTrack, toggleVideoEnabled] as const;
 }

@@ -2,7 +2,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { styled, Theme } from '@material-ui/core/styles';
 
-import { Room as TwilioRoom } from 'twilio-video';
 
 import { Prompt } from 'react-router-dom';
 import Room from '../VideoFrontend/components/Room/Room';
@@ -15,7 +14,7 @@ import useVideoContext from '../VideoFrontend/hooks/useVideoContext/useVideoCont
 import useLocalVideoToggle from '../VideoFrontend/hooks/useLocalVideoToggle/useLocalVideoToggle';
 import './VideoGrid.module.scss';
 import MediaErrorSnackbar from '../VideoFrontend/components/PreJoinScreens/MediaErrorSnackbar/MediaErrorSnackbar';
-import useTownController from '../../../hooks/useTownController';
+import useProximitySubscriptions from './useProximitySubscriptions';
 
 const Container = styled('div')({
   // display: 'grid',
@@ -41,17 +40,14 @@ interface Props {
 export default function VideoGrid(props: Props) {
   const { room } = useVideoContext();
   const roomState = useRoomState();
-  const coveyTownController = useTownController();
+  useProximitySubscriptions();
 
   const [isAudioEnabled, toggleAudioEnabled] = useLocalAudioToggle();
   const [isVideoEnabled, toggleVideoEnabled] = useLocalVideoToggle();
   const unmountRef = useRef<() => void>();
   const unloadRef = useRef<EventListener>();
-  const existingRoomRef = useRef<TwilioRoom | undefined>();
   const [mediaError, setMediaError] = useState<Error>();
 
-  let coveyRoom = coveyTownController?.townID;
-  if (!coveyRoom) coveyRoom = 'Disconnected';
   useEffect(() => {
     function stop() {
       try {
@@ -68,7 +64,7 @@ export default function VideoGrid(props: Props) {
 
       try {
         if (room && (roomState === 'connected' || roomState === 'reconnecting')) {
-          room.disconnect();
+          room.leave();
         }
       } catch {}
     }
@@ -97,18 +93,6 @@ export default function VideoGrid(props: Props) {
     };
   }, []);
 
-  const sid = room?.sid;
-  useEffect(() => {
-    if (
-      existingRoomRef.current 
-            && (sid !== existingRoomRef.current.sid || coveyRoom !== existingRoomRef.current.sid)
-    ) {
-      if (existingRoomRef.current.state === 'connected') {
-        existingRoomRef.current.disconnect();
-      }
-    }
-    existingRoomRef.current = room || undefined;
-  }, [sid, room, coveyRoom]);
 
   return (
     <>

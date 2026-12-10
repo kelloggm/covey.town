@@ -1,13 +1,17 @@
-import React, { createContext, ReactNode, useCallback, useState } from 'react';
-import { CreateLocalTrackOptions, ConnectOptions, LocalAudioTrack, LocalVideoTrack, Room } from 'twilio-video';
+import React, { createContext, ReactNode, useCallback, useEffect, useState } from 'react';
+import {
+  IAgoraRTCClient,
+  IAgoraRTCRemoteUser,
+  ICameraVideoTrack,
+  IMicrophoneAudioTrack,
+} from 'agora-rtc-sdk-ng';
 import { Callback, ErrorCallback } from '../../types';
 import { SelectedParticipantProvider } from './useSelectedParticipant/useSelectedParticipant';
 
 import AttachVisibilityHandler from './AttachVisibilityHandler/AttachVisibilityHandler';
-import useBackgroundSettings, { BackgroundSettings } from './useBackgroundSettings/useBackgroundSettings';
 import useHandleRoomDisconnection from './useHandleRoomDisconnection/useHandleRoomDisconnection';
-import useHandleTrackPublicationFailed from './useHandleTrackPublicationFailed/useHandleTrackPublicationFailed';
 import useLocalTracks from './useLocalTracks/useLocalTracks';
+import useRemoteUsers from './useRemoteUsers/useRemoteUsers';
 import useRestartAudioTrackOnDeviceChange from './useRestartAudioTrackOnDeviceChange/useRestartAudioTrackOnDeviceChange';
 import useRoom from './useRoom/useRoom';
 import useScreenShareToggle from './useScreenShareToggle/useScreenShareToggle';
@@ -19,42 +23,52 @@ import useScreenShareToggle from './useScreenShareToggle/useScreenShareToggle';
  *  elsewhere in the application may cause problems as these hooks should not be used more than once in an application.
  */
 
+export type LocalTrack = IMicrophoneAudioTrack | ICameraVideoTrack;
+
 export interface IVideoContext {
-  room: Room | null;
-  localTracks: (LocalAudioTrack | LocalVideoTrack)[];
+  /** The Agora client once it has joined a channel (the town), otherwise null */
+  room: IAgoraRTCClient | null;
+  localTracks: LocalTrack[];
   isConnecting: boolean;
-  connect: (token: string) => Promise<void>;
+  /** Join the town's video channel. channel = town ID, uid = player ID (must match the token) */
+  connect: (token: string, channel: string, uid: string) => Promise<void>;
   onError: ErrorCallback;
   onDisconnect: Callback;
-  getLocalVideoTrack: (newOptions?: CreateLocalTrackOptions) => Promise<LocalVideoTrack>;
-  getLocalAudioTrack: (deviceId?: string) => Promise<LocalAudioTrack>;
+  getLocalVideoTrack: () => Promise<ICameraVideoTrack>;
+  getLocalAudioTrack: (deviceId?: string) => Promise<IMicrophoneAudioTrack>;
   isAcquiringLocalTracks: boolean;
   removeLocalVideoTrack: () => void;
   isSharingScreen: boolean;
   toggleScreenShare: () => void;
   getAudioAndVideoTracks: () => Promise<void>;
-  isBackgroundSelectionOpen: boolean;
-  setIsBackgroundSelectionOpen: (value: boolean) => void;
-  backgroundSettings: BackgroundSettings;
-  setBackgroundSettings: (settings: BackgroundSettings) => void;
+  /** Everyone else in the channel. Their tracks are only filled in once subscribed to. */
+  remoteUsers: IAgoraRTCRemoteUser[];
+  /** Re-read the remote users from the client. Call after client.subscribe()/unsubscribe(). */
+  refreshRemoteUsers: () => void;
+  /** Whether our microphone is unmuted. Lives here so every mute button/icon agrees. */
+  isAudioEnabled: boolean;
+  toggleAudioEnabled: () => void;
 }
 
-export const VideoContext = createContext<IVideoContext>(null!);
+export const videoContext = createContext<IVideoContext | null>(null);
 
 interface VideoProviderProps {
-  options?: ConnectOptions;
   onError: ErrorCallback;
   onDisconnect?: Callback;
   children: ReactNode;
 }
 
-export function VideoProvider({ options, children, onError = () => {}, onDisconnect=()=>{} }: VideoProviderProps) {
+export function VideoProvider({
+  children,
+  onError = () => {},
+  onDisconnect = () => {},
+}: VideoProviderProps) {
   const onErrorCallback: ErrorCallback = useCallback(
     error => {
       console.log(`ERROR: ${error.message}`, error);
       onError(error);
     },
-    [onError]
+    [onError],
   );
 
   const {
@@ -66,7 +80,7 @@ export function VideoProvider({ options, children, onError = () => {}, onDisconn
     removeLocalVideoTrack,
     getAudioAndVideoTracks,
   } = useLocalTracks();
-  const { room, isConnecting, connect } = useRoom(localTracks, onErrorCallback, options);
+  const { room, isConnecting, connect } = useRoom(localTracks, onErrorCallback);
 
   const [isSharingScreen, toggleScreenShare] = useScreenShareToggle(room, onError);
 
@@ -78,19 +92,23 @@ export function VideoProvider({ options, children, onError = () => {}, onDisconn
     removeLocalVideoTrack,
     isSharingScreen,
     toggleScreenShare,
-    onDisconnect
+    onDisconnect,
   );
-  useHandleTrackPublicationFailed(room, onError);
   useRestartAudioTrackOnDeviceChange(localTracks);
 
-  const [isBackgroundSelectionOpen, setIsBackgroundSelectionOpen] = useState(false);
-  const videoTrack = localTracks.find(track => !track.name.includes('screen') && track.kind === 'video') as
-    | LocalVideoTrack
-    | undefined;
-  const [backgroundSettings, setBackgroundSettings] = useBackgroundSettings(videoTrack, room);
+  const { remoteUsers, refreshRemoteUsers } = useRemoteUsers(room);
+
+  // Mic mute state. Agora local tracks don't emit an event when muted, so we keep the state
+  // here and apply it to whichever mic track currently exists (including a newly created one).
+  const [isAudioEnabled, setIsAudioEnabled] = useState(true);
+  const audioTrack = localTracks.find(track => track.trackMediaType === 'audio');
+  useEffect(() => {
+    audioTrack?.setMuted(!isAudioEnabled);
+  }, [audioTrack, isAudioEnabled]);
+  const toggleAudioEnabled = useCallback(() => setIsAudioEnabled(enabled => !enabled), []);
 
   return (
-    <VideoContext.Provider
+    <videoContext.Provider
       value={{
         room,
         localTracks,
@@ -105,18 +123,19 @@ export function VideoProvider({ options, children, onError = () => {}, onDisconn
         isSharingScreen,
         toggleScreenShare,
         getAudioAndVideoTracks,
-        isBackgroundSelectionOpen,
-        setIsBackgroundSelectionOpen,
-        backgroundSettings,
-        setBackgroundSettings,
-      }}
-    >
-      <SelectedParticipantProvider room={room}>{children}</SelectedParticipantProvider>
-      {/* 
+        remoteUsers,
+        refreshRemoteUsers,
+        isAudioEnabled,
+        toggleAudioEnabled,
+      }}>
+      <SelectedParticipantProvider remoteUsers={remoteUsers}>
+        {children}
+      </SelectedParticipantProvider>
+      {/*
         The AttachVisibilityHandler component is using the useLocalVideoToggle hook
         which must be used within the VideoContext Provider.
       */}
       <AttachVisibilityHandler />
-    </VideoContext.Provider>
+    </videoContext.Provider>
   );
 }
