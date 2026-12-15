@@ -1,10 +1,16 @@
+// AI-assistance disclaimer: Bulletin-board additions and player-label color changes developed with
+// OpenAI Codex assistance.
+// AI disclosure: parts of this file (dropped file rendering and the Space pick-up) were written
+// with the help of Claude (Anthropic). Claude transcripts can be provided if necessary.
 import assert from 'assert';
 import Phaser from 'phaser';
 import PlayerController, { MOVEMENT_SPEED } from '../../classes/PlayerController';
 import TownController from '../../classes/TownController';
-import { PlayerLocation } from '../../types/CoveyTownSocket';
+import { DroppedItem, PlayerLocation } from '../../types/CoveyTownSocket';
+import { dropName, nearestPickableDrop, shortenFileName } from '../FileDrop/fileDropUtils';
 import { Callback } from '../VideoCall/VideoFrontend/types';
 import Interactable from './Interactable';
+import BulletinBoard from './interactables/BulletinBoard';
 import ConversationArea from './interactables/ConversationArea';
 import GameArea from './interactables/GameArea';
 import Transporter from './interactables/Transporter';
@@ -13,7 +19,9 @@ import ViewingArea from './interactables/ViewingArea';
 // Still not sure what the right type is here... "Interactable" doesn't do it
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function interactableTypeForObjectType(type: string): any {
-  if (type === 'ConversationArea') {
+  if (type === 'BulletinBoardArea') {
+    return BulletinBoard;
+  } else if (type === 'ConversationArea') {
     return ConversationArea;
   } else if (type === 'Transporter') {
     return Transporter;
@@ -51,6 +59,14 @@ export default class TownGameScene extends Phaser.Scene {
   private _previouslyCapturedKeys: number[] = [];
 
   private _lastLocation?: PlayerLocation;
+
+  /** The files lying on the ground, by drop ID, with the objects drawn for them */
+  private _dropObjects = new Map<
+    string,
+    { drop: DroppedItem; icon: Phaser.GameObjects.Text; label: Phaser.GameObjects.Text }
+  >();
+
+  private _pickingUp = false;
 
   private _ready = false;
 
@@ -198,10 +214,104 @@ export default class TownGameScene extends Phaser.Scene {
     this.coveyTownController.emitMovement(this._lastLocation);
   }
 
+  /**
+   * Draws a file icon and a name label on the ground for each dropped file, and removes the ones
+   * that
+   * are gone. Called whenever the town's list of dropped files changes.
+   */
+  private _syncDroppedFiles(drops: DroppedItem[]) {
+    const ids = new Set(drops.map(drop => drop.id));
+    this._dropObjects.forEach(({ icon, label }, id) => {
+      if (!ids.has(id)) {
+        this.tweens.killTweensOf(icon);
+        icon.destroy();
+        label.destroy();
+        this._dropObjects.delete(id);
+      }
+    });
+    drops.forEach(drop => {
+      if (this._dropObjects.has(drop.id)) {
+        return;
+      }
+      const icon = this.add
+        .text(drop.x, drop.y, 'link' in drop ? '🔗' : '📄', { font: '26px monospace' })
+        .setOrigin(0.5)
+        .setDepth(5);
+      const label = this.add
+        .text(drop.x, drop.y - 22, '', {
+          font: '12px monospace',
+          color: '#000000',
+          backgroundColor: '#ffffffd9',
+          align: 'center',
+          padding: { x: 4, y: 2 },
+        })
+        .setOrigin(0.5, 1)
+        .setDepth(7);
+      // A gentle bob so that files on the ground are easy to spot
+      this.tweens.add({
+        targets: icon,
+        y: drop.y - 4,
+        duration: 700,
+        yoyo: true,
+        repeat: -1,
+        ease: 'Sine.easeInOut',
+      });
+      this._dropObjects.set(drop.id, { drop, icon, label });
+    });
+  }
+
+  /**
+   * Refreshes each file's label (name, and owner or pick-up hint) and handles Space. Like every
+   * other
+   * interactable, a dropped file is picked up by standing on it and pressing Space.
+   */
+  private _updateDroppedFiles() {
+    const sprite = this.coveyTownController.ourPlayer.gameObjects?.sprite;
+    const drops = [...this._dropObjects.values()].map(({ drop }) => drop);
+    const target = sprite ? nearestPickableDrop(sprite, drops) : undefined;
+    this._dropObjects.forEach(({ drop, icon, label }) => {
+      const isTarget = drop.id === target?.id;
+      const owner =
+        drop.ownerID === this.coveyTownController.ourPlayer.id ? 'Yours' : drop.ownerName;
+      const prompt = isTarget ? '\n[Space] Pick up' : '';
+      const text = `${shortenFileName(dropName(drop))}\n${owner}${prompt}`;
+      if (label.text !== text) {
+        label.setText(text);
+      }
+      icon.setScale(isTarget ? 1.3 : 1);
+    });
+    const space = this._cursorKeys?.space;
+    if (
+      space &&
+      Phaser.Input.Keyboard.JustDown(space) &&
+      target &&
+      !this.coveyTownController.paused &&
+      // Inside a conversation or viewing area, Space still belongs to that area
+      !this._interactables.some(interactable => interactable.isOverlapping) &&
+      !this._pickingUp &&
+      !(document.activeElement instanceof HTMLInputElement) &&
+      !(document.activeElement instanceof HTMLTextAreaElement)
+    ) {
+      this._pickingUp = true;
+      this.coveyTownController
+        .pickUpFile(target.id)
+        .catch((error: unknown) => {
+          this.coveyTownController.emit(
+            'keyboardPickupFailed',
+            error instanceof Error ? error.message : String(error),
+          );
+        })
+        .finally(() => {
+          this._pickingUp = false;
+        });
+    }
+  }
+
   update() {
     if (this._paused) {
       return;
     }
+    this._updateDroppedFiles();
     const gameObjects = this.coveyTownController.ourPlayer.gameObjects;
     if (gameObjects && this._cursors) {
       const prevVelocity = gameObjects.sprite.body.velocity.clone();
@@ -513,6 +623,12 @@ export default class TownGameScene extends Phaser.Scene {
     this._onGameReadyListeners.forEach(listener => listener());
     this._onGameReadyListeners = [];
     this.coveyTownController.addListener('playersChanged', players => this.updatePlayers(players));
+    this._syncDroppedFiles(this.coveyTownController.droppedFiles);
+    const syncDrops = (drops: DroppedItem[]) => this._syncDroppedFiles(drops);
+    this.coveyTownController.addListener('fileDropsChanged', syncDrops);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.coveyTownController.removeListener('fileDropsChanged', syncDrops);
+    });
   }
 
   createPlayerSprites(player: PlayerController) {

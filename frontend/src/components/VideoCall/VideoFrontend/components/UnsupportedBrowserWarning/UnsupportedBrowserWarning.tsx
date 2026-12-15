@@ -1,5 +1,5 @@
 import React from 'react';
-import Video from 'twilio-video';
+import AgoraRTC from 'agora-rtc-sdk-ng';
 import { Container, Link, Typography, Paper, Grid } from '@material-ui/core';
 import { makeStyles } from '@material-ui/core/styles';
 
@@ -18,7 +18,8 @@ const useStyles = makeStyles({
 export default function UnsupportedBrowserWarning({ children }: { children: React.ReactElement }) {
   const classes = useStyles();
 
-  if (!Video.isSupported) {
+  // Agora's check covers WebRTC support and a secure context (https or localhost)
+  if (!AgoraRTC.checkSystemRequirements()) {
     return (
       <Container>
         <Grid container justifyContent="center" className={classes.container}>
@@ -30,7 +31,7 @@ export default function UnsupportedBrowserWarning({ children }: { children: Reac
               <Typography>
                 Please open this application in one of the{' '}
                 <Link
-                  href="https://www.twilio.com/docs/video/javascript#supported-browsers"
+                  href="https://docs.agora.io/en/realtime-media/rtc/reference/supported-platforms"
                   target="_blank"
                   rel="noopener"
                 >

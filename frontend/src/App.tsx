@@ -8,10 +8,9 @@ import { ChatProvider } from './components/VideoCall/VideoFrontend/components/Ch
 import ErrorDialog from './components/VideoCall/VideoFrontend/components/ErrorDialog/ErrorDialog';
 import PreJoinScreens from './components/VideoCall/VideoFrontend/components/PreJoinScreens/PreJoinScreens';
 import UnsupportedBrowserWarning from './components/VideoCall/VideoFrontend/components/UnsupportedBrowserWarning/UnsupportedBrowserWarning';
-import { VideoProvider } from './components/VideoCall/VideoFrontend/components/VideoProvider';
+import { AgoraVideoProvider } from './components/VideoCall/Agora/AgoraVideoProvider';
 import AppStateProvider, { useAppState } from './components/VideoCall/VideoFrontend/state';
 import theme from './components/VideoCall/VideoFrontend/theme';
-import useConnectionOptions from './components/VideoCall/VideoFrontend/utils/useConnectionOptions/useConnectionOptions';
 import VideoOverlay from './components/VideoCall/VideoOverlay/VideoOverlay';
 import TownMap from './components/Town/TownMap';
 import TownControllerContext from './contexts/TownControllerContext';
@@ -24,7 +23,6 @@ function App() {
   const [townController, setTownController] = useState<TownController | null>(null);
 
   const { error, setError } = useAppState();
-  const connectionOptions = useConnectionOptions();
   const onDisconnect = useCallback(() => {
     townController?.disconnect();
   }, [townController]);
@@ -35,7 +33,7 @@ function App() {
       <TownControllerContext.Provider value={townController}>
         <ChatProvider>
           <TownMap />
-          <VideoOverlay preferredMode='fullwidth' />
+          <VideoOverlay />
         </ChatProvider>
       </TownControllerContext.Provider>
     );
@@ -48,10 +46,10 @@ function App() {
   return (
     <LoginControllerContext.Provider value={{ setTownController, townsService }}>
       <UnsupportedBrowserWarning>
-        <VideoProvider options={connectionOptions} onError={setError} onDisconnect={onDisconnect}>
+        <AgoraVideoProvider onDisconnect={onDisconnect}>
           <ErrorDialog dismissError={() => setError(null)} error={error} />
           {page}
-        </VideoProvider>
+        </AgoraVideoProvider>
       </UnsupportedBrowserWarning>
     </LoginControllerContext.Provider>
   );

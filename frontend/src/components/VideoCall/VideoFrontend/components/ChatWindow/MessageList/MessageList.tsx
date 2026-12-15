@@ -2,7 +2,6 @@ import React from 'react';
 import MessageInfo from './MessageInfo/MessageInfo';
 import MessageListScrollContainer from './MessageListScrollContainer/MessageListScrollContainer';
 import TextMessage from './TextMessage/TextMessage';
-import useVideoContext from '../../../hooks/useVideoContext/useVideoContext';
 import { usePlayers } from '../../../../../../classes/TownController';
 import { ChatMessage } from '../../../../../../types/CoveyTownSocket';
 import useTownController from '../../../../../../hooks/useTownController';

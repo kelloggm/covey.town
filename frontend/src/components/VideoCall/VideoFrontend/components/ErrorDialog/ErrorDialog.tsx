@@ -5,28 +5,21 @@ import DialogContent from '@material-ui/core/DialogContent';
 import DialogActions from '@material-ui/core/DialogActions';
 import DialogTitle from '@material-ui/core/DialogTitle';
 import DialogContentText from '@material-ui/core/DialogContentText';
-import enhanceMessage from './enhanceMessage';
-import { TwilioError } from 'twilio-video';
 
 interface ErrorDialogProps {
   dismissError: Function;
-  error: TwilioError | Error | null;
+  /** Error to display, or null while the dialog is closed. */
+  error: Error | null;
 }
 
 function ErrorDialog({ dismissError, error }: PropsWithChildren<ErrorDialogProps>) {
-  const { message, code } = error || {};
-  const enhancedMessage = enhanceMessage(message, code);
+  const message = error?.message;
 
   return (
     <Dialog open={error !== null} onClose={() => dismissError()} fullWidth={true} maxWidth="xs">
       <DialogTitle>ERROR</DialogTitle>
       <DialogContent>
-        <DialogContentText>{enhancedMessage}</DialogContentText>
-        {Boolean(code) && (
-          <pre>
-            <code>Error Code: {code}</code>
-          </pre>
-        )}
+        <DialogContentText>{message}</DialogContentText>
       </DialogContent>
       <DialogActions>
         <Button onClick={() => dismissError()} color="primary" autoFocus>

@@ -1,9 +1,10 @@
+// AI-assistance disclaimer: Bulletin-board additions developed with OpenAI Codex assistance.
 import assert from 'assert';
-import { generateKey } from 'crypto';
+import axios from 'axios';
 import EventEmitter from 'events';
 import _ from 'lodash';
 import { nanoid } from 'nanoid';
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
 import TypedEmitter from 'typed-emitter';
 import Interactable from '../components/Town/Interactable';
@@ -11,19 +12,33 @@ import ConversationArea from '../components/Town/interactables/ConversationArea'
 import GameArea from '../components/Town/interactables/GameArea';
 import ViewingArea from '../components/Town/interactables/ViewingArea';
 import { LoginController } from '../contexts/LoginControllerContext';
-import { TownsService, TownsServiceClient } from '../generated/client';
+import { ApiError, TownsService, TownsServiceClient } from '../generated/client';
 import useTownController from '../hooks/useTownController';
 import {
+  BulletinBoardArea,
   ChatMessage,
   CoveyTownSocket,
+  CreateFileOfferRequest,
+  DeleteDropAck,
+  DropFileAck,
+  DropFileRequest,
+  DroppedItem,
+  DroppedLink,
+  FileDropRemoval,
+  FileID,
+  FileOffer,
+  FileOfferAck,
+  FileOfferID,
   GameState,
   Interactable as InteractableAreaModel,
   InteractableCommand,
   InteractableCommandBase,
   InteractableCommandResponse,
   InteractableID,
+  PickUpFileAck,
   PlayerID,
   PlayerLocation,
+  SharedFile,
   TownSettingsUpdate,
   ViewingArea as ViewingAreaModel,
 } from '../types/CoveyTownSocket';
@@ -33,6 +48,7 @@ import {
   isTicTacToeArea,
   isViewingArea,
 } from '../types/TypeUtils';
+import BulletinBoardAreaController from './interactable/BulletinBoardAreaController';
 import ConnectFourAreaController from './interactable/ConnectFourAreaController';
 import ConversationAreaController from './interactable/ConversationAreaController';
 import GameAreaController, { GameEventTypes } from './interactable/GameAreaController';
@@ -57,6 +73,9 @@ export type ConnectionProperties = {
  * The TownController emits these events. Components may subscribe to these events
  * by calling the `addListener` method on a TownController
  */
+/** A file or link collected by the current player. */
+export type CollectedItem = SharedFile | DroppedLink;
+
 export type TownEvents = {
   /**
    * An event that indicates that the TownController is now connected to the townService
@@ -109,6 +128,46 @@ export type TownEvents = {
    * @param obj the interactable that is being interacted with
    */
   interact: <T extends Interactable>(typeName: T['name'], obj: T) => void;
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /**
+   * An event that indicates that another player has offered us a file or link, which is the
+   * parameter
+   * passed to the listener. Only the recipient receives this event.
+   */
+  fileOfferReceived: (offer: FileOffer) => void;
+  /**
+   * An event that indicates that an offer we sent or received is no longer pending (it was
+   * accepted,
+   * declined, expired, or canceled). The new status can be found on the offer passed to the
+   * listener.
+   */
+  fileOfferUpdated: (offer: FileOffer) => void;
+  /**
+   * An event that indicates that the set of pending offers sent to us has changed. This event is
+   * dispatched
+   * after updating the list - the new list is also passed to the listener, oldest offer first.
+   */
+  incomingFileOffersChanged: (offers: FileOffer[]) => void;
+  /**
+   * An event that indicates that the set of files lying on the ground has changed (a file was
+   * dropped
+   * or picked up). The new list is passed to the listener, oldest drop first.
+   */
+  fileDropsChanged: (drops: DroppedItem[]) => void;
+  /**
+   * An event that indicates that a file left the ground, usually because someone picked it up.
+   * Fired
+   * after fileDropsChanged, with the drop that was removed (if we knew of it).
+   */
+  fileDropRemoved: (removal: FileDropRemoval, drop: DroppedItem | undefined) => void;
+  /** Reports why a keyboard pickup did not complete. */
+  keyboardPickupFailed: (message: string) => void;
+  /**
+   * An event that indicates that our file storage changed, because we picked up a file or accepted
+   * an
+   * offer of one. The new list is passed to the listener, newest file first.
+   */
+  fileStorageChanged: (files: CollectedItem[]) => void;
 };
 
 /**
@@ -134,6 +193,12 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
    * The REST API client to access the townsService
    */
   private _townsService: TownsService;
+
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /**
+   * The townsService's base URL, for requests that the REST API client cannot make
+   */
+  private _townsServiceURL: string;
 
   /**
    * The login controller is used by the frontend application to manage logging in to a town,
@@ -211,6 +276,21 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
    */
   private _interactableEmitter = new EventEmitter();
 
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /**
+   * The pending offers that other players have sent us, oldest first. Kept here rather than in the
+   * popup
+   * so that offers are not lost while the popup is hidden.
+   */
+  private _incomingFileOffers: FileOffer[] = [];
+
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /** The files lying on the ground in this town, oldest drop first */
+  private _droppedFiles: DroppedItem[] = [];
+
+  /** Files that we picked up off the ground or accepted from an offer, newest first */
+  private _fileStorage: CollectedItem[] = [];
+
   public constructor({ userName, townID, loginController }: ConnectionProperties) {
     super();
     this._townID = townID;
@@ -228,6 +308,7 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
     assert(url);
     this._socket = io(url, { auth: { userName, townID } });
     this._townsService = new TownsServiceClient({ BASE: url }).towns;
+    this._townsServiceURL = url;
     this.registerSocketListeners();
   }
 
@@ -303,6 +384,20 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
     return this._playersInternal;
   }
 
+  // Written with Claude Code (AI-assisted); transcript available on request
+  public get incomingFileOffers(): FileOffer[] {
+    return this._incomingFileOffers;
+  }
+
+  // Written with Claude Code (AI-assisted); transcript available on request
+  public get droppedFiles(): DroppedItem[] {
+    return this._droppedFiles;
+  }
+
+  public get fileStorage(): CollectedItem[] {
+    return this._fileStorage;
+  }
+
   private set _players(newPlayers: PlayerController[]) {
     this.emit('playersChanged', newPlayers);
     this._playersInternal = newPlayers;
@@ -376,6 +471,61 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
      */
     this._socket.on('chatMessage', message => {
       this.emit('chatMessage', message);
+    });
+
+    // Written with Claude Code (AI-assisted); transcript available on request
+    /**
+     * On file offers, track the pending offers sent to us and forward the offer to the controller's
+     * event listeners. An offer that is no longer pending can no longer be answered, so it is
+     * dropped.
+     */
+    this._socket.on('fileOfferReceived', offer => {
+      this._incomingFileOffers = [...this._incomingFileOffers, offer];
+      this.emit('fileOfferReceived', offer);
+      this.emit('incomingFileOffersChanged', this._incomingFileOffers);
+    });
+    this._socket.on('fileOfferUpdated', offer => {
+      const remaining = this._incomingFileOffers.filter(eachOffer => eachOffer.id !== offer.id);
+      if (remaining.length !== this._incomingFileOffers.length) {
+        this._incomingFileOffers = remaining;
+        this.emit('incomingFileOffersChanged', this._incomingFileOffers);
+      }
+      if (
+        offer.status === 'accepted' &&
+        offer.fileID &&
+        this._ourPlayer &&
+        offer.recipientID === this._ourPlayer.id
+      ) {
+        // An accepted file is ours to keep, so it belongs in our file storage too
+        this._addToFileStorage({
+          id: offer.fileID,
+          fileName: offer.fileName,
+          mimeType: offer.mimeType ?? 'application/octet-stream',
+          size: offer.size ?? 0,
+          uploaderID: offer.senderID,
+          createdAt: offer.createdAt,
+        });
+      }
+      this.emit('fileOfferUpdated', offer);
+    });
+
+    // Written with Claude Code (AI-assisted); transcript available on request
+    /**
+     * On dropped files, keep our list of what is lying on the ground up to date. Late joiners get
+     * the
+     * starting list in the initialize event.
+     */
+    this._socket.on('fileDropped', drop => {
+      if (!this._droppedFiles.some(eachDrop => eachDrop.id === drop.id)) {
+        this._droppedFiles = [...this._droppedFiles, drop];
+        this.emit('fileDropsChanged', this._droppedFiles);
+      }
+    });
+    this._socket.on('fileDropRemoved', removal => {
+      const removed = this._droppedFiles.find(eachDrop => eachDrop.id === removal.dropID);
+      this._droppedFiles = this._droppedFiles.filter(eachDrop => eachDrop.id !== removal.dropID);
+      this.emit('fileDropsChanged', this._droppedFiles);
+      this.emit('fileDropRemoved', removal, removed);
     });
 
     /**
@@ -582,6 +732,238 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
     await this._townsService.createViewingArea(this.townID, this.sessionToken, newArea);
   }
 
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /**
+   * Upload a file to share in this town. Uses axios directly because the REST API client cannot
+   * report upload progress, and large files can take a while to send.
+   *
+   * @param file the file to upload
+   * @param onProgress called as the upload proceeds, with the fraction (0 to 1) sent so far
+   * @returns the uploaded file, including the ID needed to share and download it
+   * @throws Error with the townService's reason (for example, that the file is too large) if the
+   *         upload is rejected, so that it can be shown to the user
+   */
+  async uploadFile(file: File, onProgress?: (fraction: number) => void): Promise<SharedFile> {
+    const formData = new FormData();
+    formData.append('file', file);
+    try {
+      const response = await axios.post<SharedFile>(
+        `${this._townsServiceURL}/towns/${encodeURIComponent(this.townID)}/files`,
+        formData,
+        {
+          headers: { 'X-Session-Token': this.sessionToken },
+          onUploadProgress: event => {
+            if (onProgress && event.total) {
+              onProgress(event.loaded / event.total);
+            }
+          },
+        },
+      );
+      return response.data;
+    } catch (err) {
+      const reason = axios.isAxiosError(err)
+        ? (err.response?.data as { message?: string } | undefined)?.message
+        : undefined;
+      if (reason) {
+        throw new Error(reason);
+      }
+      throw err;
+    }
+  }
+
+  /** Fetch preview bytes using the current town session. */
+  async getFilePreview(fileID: FileID, signal?: AbortSignal): Promise<Blob> {
+    const response = await axios.get<Blob>(
+      `${this._townsServiceURL}/towns/${encodeURIComponent(this.townID)}/files/${encodeURIComponent(
+        fileID,
+      )}/preview`,
+      { headers: { 'X-Session-Token': this.sessionToken }, responseType: 'blob', signal },
+    );
+    return response.data;
+  }
+
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /**
+   * Get a short-lived link to download a shared file. The townService only returns a link if this
+   * player
+   * is allowed to see the file (for example, because they accepted an offer of it).
+   *
+   * @param fileID the file to download
+   * @returns a link that downloads the file, and stops working after a few minutes
+   * @throws Error with the townService's reason (for example, that the file is no longer
+   *         available) if it refuses, so that it can be shown to the user
+   */
+  async getFileDownloadURL(fileID: FileID): Promise<string> {
+    try {
+      const { url } = await this._townsService.getFileDownloadUrl(
+        this.townID,
+        fileID,
+        this.sessionToken,
+      );
+      return url;
+    } catch (err) {
+      // The generated client only says "Bad Request"; the reason is in the response body
+      const reason =
+        err instanceof ApiError
+          ? (err.body as { message?: string } | undefined)?.message
+          : undefined;
+      if (reason) {
+        throw new Error(reason);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Offer a file or link to a nearby player. The recipient is notified by the townService; the
+   * result of
+   * the offer arrives later as a fileOfferUpdated event.
+   *
+   * @param request who to send the offer to, and what is being offered
+   * @returns the new pending offer
+   * @throws Error with the townService's reason (for example, that the recipient is not nearby)
+   */
+  async createFileOffer(request: CreateFileOfferRequest): Promise<FileOffer> {
+    return this._sendFileOfferRequest(ack => this._socket.emit('createFileOffer', request, ack));
+  }
+
+  /**
+   * Accept or decline an offer that was sent to us.
+   *
+   * @param offerID the offer to respond to
+   * @param response whether we accept or decline it
+   * @returns the offer, with its new status
+   * @throws Error with the townService's reason (for example, that the offer has expired)
+   */
+  async respondToFileOffer(
+    offerID: FileOfferID,
+    response: 'accepted' | 'declined',
+  ): Promise<FileOffer> {
+    return this._sendFileOfferRequest(ack =>
+      this._socket.emit('respondToFileOffer', { offerID, response }, ack),
+    );
+  }
+
+  /**
+   * Cancel an offer that we sent, as long as it is still pending.
+   *
+   * @param offerID the offer to cancel
+   * @returns the offer, with its new status
+   * @throws Error with the townService's reason (for example, that the offer was already answered)
+   */
+  async cancelFileOffer(offerID: FileOfferID): Promise<FileOffer> {
+    return this._sendFileOfferRequest(ack =>
+      this._socket.emit('cancelFileOffer', { offerID }, ack),
+    );
+  }
+
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /**
+   * Drop a file we already uploaded on the ground where we are standing, for other players to pick
+   * up.
+   * We may have up to three files on the ground at a time. A drop has no time limit: it stays until
+   * someone picks it up or the town closes.
+   *
+   * @param fileID the uploaded file to drop (@see uploadFile)
+   * @param label an optional short label to display on the map
+   * @returns the drop, which is also announced to the whole town
+   * @throws Error with the townService's reason (for example, that we already have three files
+   * down)
+   */
+  async dropFile(fileID: FileID, label?: string): Promise<DroppedItem> {
+    return this._drop({ fileID, ...(label ? { label } : {}) });
+  }
+
+  /** Places an HTTP(S) link on the ground with an optional label. */
+  async dropLink(link: string, label?: string): Promise<DroppedItem> {
+    return this._drop({ link, ...(label ? { label } : {}) });
+  }
+
+  private async _drop(request: DropFileRequest): Promise<DroppedItem> {
+    const result = await this._sendWithAck<DropFileAck>(ack =>
+      this._socket.emit('dropFile', request, ack),
+    );
+    if (!result.isOK) {
+      throw new Error(result.error);
+    }
+    return result.drop;
+  }
+
+  /**
+   * Pick up a file lying on the ground. We must be standing on it, but may pick up our own file as
+   * well as
+   * other players' files. The file goes into our file storage.
+   *
+   * @param dropID the drop to pick up
+   * @returns the file that is now in our file storage
+   * @throws Error with the townService's reason (for example, that we are too far away)
+   */
+  async pickUpFile(dropID: string): Promise<CollectedItem> {
+    const result = await this._sendWithAck<PickUpFileAck>(ack =>
+      this._socket.emit('pickUpFile', { dropID }, ack),
+    );
+    if (!result.isOK) {
+      throw new Error(result.error);
+    }
+    const item = 'file' in result ? result.file : result.drop;
+    this._addToFileStorage(item);
+    return item;
+  }
+
+  /** Requests removal of a drop owned by the current player. */
+  async deleteDrop(dropID: string): Promise<void> {
+    const result = await this._sendWithAck<DeleteDropAck>(ack =>
+      this._socket.emit('deleteDrop', { dropID }, ack),
+    );
+    if (!result.isOK) {
+      throw new Error(result.error);
+    }
+  }
+
+  private _addToFileStorage(file: CollectedItem) {
+    this._fileStorage = [file, ...this._fileStorage.filter(each => each.id !== file.id)];
+    this.emit('fileStorageChanged', this._fileStorage);
+  }
+
+  /**
+   * Sends a request over the socket and waits for the townService's acknowledgement, rejecting if
+   * none
+   * arrives in time so that the UI does not wait forever if the connection drops.
+   */
+  private _sendWithAck<T>(send: (ack: (result: T) => void) => void): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const watchdog = setTimeout(() => {
+        reject(new Error('Request timed out'));
+      }, SOCKET_COMMAND_TIMEOUT_MS);
+      send(result => {
+        clearTimeout(watchdog);
+        resolve(result);
+      });
+    });
+  }
+
+  /**
+   * Sends a file offer request and waits for the townService's acknowledgement, rejecting if none
+   * arrives in time so that the UI does not wait forever if the connection drops.
+   */
+  private _sendFileOfferRequest(
+    send: (ack: (result: FileOfferAck) => void) => void,
+  ): Promise<FileOffer> {
+    return new Promise((resolve, reject) => {
+      const watchdog = setTimeout(() => {
+        reject(new Error('Request timed out'));
+      }, SOCKET_COMMAND_TIMEOUT_MS);
+      send(result => {
+        clearTimeout(watchdog);
+        if (result.isOK) {
+          resolve(result.offer);
+        } else {
+          reject(new Error(result.error));
+        }
+      });
+    });
+  }
+
   /**
    * Disconnect from the town, notifying the townService that we are leaving and returning
    * to the login page
@@ -621,6 +1003,13 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
                 this._playersByIDs.bind(this),
               ),
             );
+          } else if (eachInteractable.type === 'BulletinBoardArea') {
+            const board = new BulletinBoardAreaController(
+              eachInteractable as BulletinBoardArea,
+              this,
+            );
+            board.updateFrom(eachInteractable, this._playersByIDs(eachInteractable.occupants));
+            this._interactableControllers.push(board);
           } else if (isViewingArea(eachInteractable)) {
             this._interactableControllers.push(new ViewingAreaController(eachInteractable));
           } else if (isTicTacToeArea(eachInteractable)) {
@@ -633,6 +1022,7 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
             );
           }
         });
+        this._droppedFiles = initialData.droppedFiles ?? [];
         this._userID = initialData.userID;
         this._ourPlayer = this.players.find(eachPlayer => eachPlayer.id == this.userID);
         this.emit('connect', initialData.providerVideoToken);
@@ -642,6 +1032,15 @@ export default class TownController extends (EventEmitter as new () => TypedEmit
         reject(new Error('Invalid town ID'));
       });
     });
+  }
+
+  /** Retrieve the controller initialized for this map board. */
+  public getBulletinBoardController(id: string): BulletinBoardAreaController {
+    const controller = this._interactableControllers.find(area => area.id === id);
+    if (!(controller instanceof BulletinBoardAreaController)) {
+      throw new Error(`No bulletin board controller for ${id}`);
+    }
+    return controller;
   }
 
   /**
@@ -965,6 +1364,29 @@ export function usePlayers(): PlayerController[] {
   return players;
 }
 
+// Written with Claude Code (AI-assisted); transcript available on request
+/**
+ * A react hook to return the pending file offers that other players have sent us, oldest first.
+ *
+ * This hook will cause components that use it to re-render when an offer arrives, or when one is
+ * accepted, declined, expires, or is canceled.
+ *
+ * This hook relies on the TownControllerContext.
+ *
+ * @returns an array of pending FileOffers sent to our player
+ */
+export function useIncomingFileOffers(): FileOffer[] {
+  const townController = useTownController();
+  const [offers, setOffers] = useState<FileOffer[]>(townController.incomingFileOffers);
+  useEffect(() => {
+    townController.addListener('incomingFileOffersChanged', setOffers);
+    return () => {
+      townController.removeListener('incomingFileOffersChanged', setOffers);
+    };
+  }, [townController, setOffers]);
+  return offers;
+}
+
 function samePlayers(a1: PlayerController[], a2: PlayerController[]) {
   if (a1.length !== a2.length) return false;
   const ids1 = a1.map(p => p.id).sort();
@@ -1039,4 +1461,43 @@ export function usePlayersInVideoCall(): PlayerController[] {
     };
   }, [townController, setPlayersInCall]);
   return playersInCall;
+}
+
+// Written with Claude Code (AI-assisted); transcript available on request
+/**
+ * A react hook to return the files currently lying on the ground in this town, oldest first.
+ *
+ * This hook will cause components that use it to re-render when a file is dropped or picked up.
+ *
+ * This hook relies on the TownControllerContext.
+ */
+export function useDroppedFiles(): DroppedItem[] {
+  const townController = useTownController();
+  const [drops, setDrops] = useState<DroppedItem[]>(townController.droppedFiles);
+  useEffect(() => {
+    setDrops(townController.droppedFiles);
+    townController.addListener('fileDropsChanged', setDrops);
+    return () => {
+      townController.removeListener('fileDropsChanged', setDrops);
+    };
+  }, [townController, setDrops]);
+  return drops;
+}
+
+/**
+ * A react hook to return our file storage: the files we picked up or accepted, newest first.
+ *
+ * This hook relies on the TownControllerContext.
+ */
+export function useFileStorage(): CollectedItem[] {
+  const townController = useTownController();
+  const [files, setFiles] = useState<CollectedItem[]>(townController.fileStorage);
+  useEffect(() => {
+    setFiles(townController.fileStorage);
+    townController.addListener('fileStorageChanged', setFiles);
+    return () => {
+      townController.removeListener('fileStorageChanged', setFiles);
+    };
+  }, [townController, setFiles]);
+  return files;
 }

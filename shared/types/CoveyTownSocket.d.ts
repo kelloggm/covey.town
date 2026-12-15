@@ -1,3 +1,6 @@
+// AI-assistance disclaimer: Bulletin-board additions developed with OpenAI Codex assistance.
+// AI disclosure: parts of this file (file offer handling) were written with the help of Claude
+// (Anthropic). Claude transcripts can be provided if necessary.
 export type TownJoinResponse = {
   /** Unique ID that represents this player * */
   userID: string;
@@ -15,9 +18,16 @@ export type TownJoinResponse = {
   isPubliclyListed: boolean;
   /** Current state of interactables in this town */
   interactables: TypedInteractable[];
+  /** Files currently lying on the ground in this town, so late joiners can see them */
+  droppedFiles?: DroppedItem[];
 }
 
-export type InteractableType = 'ConversationArea' | 'ViewingArea' | 'TicTacToeArea' | 'ConnectFourArea';
+export type InteractableType =
+  | 'BulletinBoardArea'
+  | 'ConversationArea'
+  | 'ViewingArea'
+  | 'TicTacToeArea'
+  | 'ConnectFourArea';
 export interface Interactable {
   type: InteractableType;
   id: InteractableID;
@@ -57,6 +67,73 @@ export type ChatMessage = {
   dateCreated: Date;
   interactableID?: string;
 };
+
+// Written with Claude Code (AI-assisted); transcript available on request
+/** Identifies a file held by the town's FileStore. */
+export type FileID = string;
+
+/** A file that a player uploaded to share with others in the same town */
+export interface SharedFile {
+  /** Identifies the stored file within its town. */
+  id: FileID;
+  /** The uploader's file name, with path and control characters removed */
+  fileName: string;
+  /** The MIME type, after the server has checked it against the file's contents */
+  mimeType: string;
+  /** Size in bytes */
+  size: number;
+  /** Player who originally uploaded the file. */
+  uploaderID: PlayerID;
+  /** Epoch milliseconds */
+  createdAt: number;
+}
+
+/** Content supplied when creating a post. File metadata comes from the server. */
+export type BulletinPostContent =
+  | { type: 'file'; fileID: FileID }
+  | { type: 'link'; url: string };
+
+export interface BulletinPost {
+  /** Identifier used to remove the post from its board. */
+  id: string;
+  /** Title displayed at the top of the post. */
+  title: string;
+  /** Player authorized to delete the post. */
+  authorID: PlayerID;
+  /** Display name of the post author at creation. */
+  authorName: string;
+  /** Server-assigned epoch milliseconds */
+  createdAt: number;
+  /** Optional caption accompanying an attachment or link. */
+  body?: string;
+  /** File or HTTP(S) link attached to the published post. */
+  content: { type: 'file'; file: SharedFile } | { type: 'link'; url: string };
+}
+
+export interface BulletinBoardArea extends Interactable {
+  /** Discriminant identifying a bulletin board in the town model. */
+  type: 'BulletinBoardArea';
+  /** Newest first, including posts created before the player joined */
+  posts: BulletinPost[];
+}
+
+export interface CreateBulletinPostCommand {
+  /** Discriminant for the command that publishes a post. */
+  type: 'CreateBulletinPost';
+  /** Title to publish, subject to the board title limit. */
+  title: string;
+  /** Attachment or HTTP(S) link to publish. */
+  content: BulletinPostContent;
+  /** Optional caption shown below the post title. */
+  body?: string;
+}
+
+export interface DeleteBulletinPostCommand {
+  /** Discriminant for the command that removes a post. */
+  type: 'DeleteBulletinPost';
+  /** Identifies the post to remove from this board. */
+  postID: string;
+}
 
 export interface ConversationArea extends Interactable {
   topic?: string;
@@ -216,7 +293,15 @@ interface InteractableCommandBase {
   type: string;
 }
 
-export type InteractableCommand =  ViewingAreaUpdateCommand | JoinGameCommand | GameMoveCommand<TicTacToeMove> | GameMoveCommand<ConnectFourMove> | StartGameCommand | LeaveGameCommand;
+export type InteractableCommand =
+  | CreateBulletinPostCommand
+  | DeleteBulletinPostCommand
+  | ViewingAreaUpdateCommand
+  | JoinGameCommand
+  | GameMoveCommand<TicTacToeMove>
+  | GameMoveCommand<ConnectFourMove>
+  | StartGameCommand
+  | LeaveGameCommand;
 export interface ViewingAreaUpdateCommand  {
   type: 'ViewingAreaUpdate';
   update: ViewingArea;
@@ -238,6 +323,7 @@ export interface GameMoveCommand<MoveType> {
   move: MoveType;
 }
 export type InteractableCommandReturnType<CommandType extends InteractableCommand> = 
+  CommandType extends CreateBulletinPostCommand | DeleteBulletinPostCommand ? undefined :
   CommandType extends JoinGameCommand ? { gameID: string}:
   CommandType extends ViewingAreaUpdateCommand ? undefined :
   CommandType extends GameMoveCommand<TicTacToeMove> ? undefined :
@@ -251,6 +337,116 @@ export type InteractableCommandResponse<MessageType> = {
   payload?: InteractableCommandResponseMap[MessageType];
 }
 
+export type FileOfferID = string;
+
+/** The lifecycle state of a file offer. Only `pending` can transition; all others are final. */
+export type FileOfferStatus = 'pending' | 'accepted' | 'declined' | 'expired' | 'canceled';
+
+export interface FileOffer {
+  /** Identifier used to respond to or cancel this offer. */
+  id: FileOfferID;
+  /** Player who initiated the offer. */
+  senderID: PlayerID;
+  /** Player allowed to accept or decline the offer. */
+  recipientID: PlayerID;
+  /** Display name of the offered file or link. */
+  fileName: string;
+  /** Set when the offer shares a stored file; name, type and size then come from the FileStore */
+  fileID?: FileID;
+  /** Media type when the offer includes a stored file. */
+  mimeType?: string;
+  /** Size in bytes when the offer includes a stored file. */
+  size?: number;
+  /** Set when the offer shares a web link; always starts with http:// or https:// */
+  link?: string;
+  /** Most recent state of the offer. */
+  status: FileOfferStatus;
+  /** Epoch milliseconds */
+  createdAt: number;
+  /** Epoch milliseconds after which a still-pending offer becomes expired */
+  expiresAt: number;
+}
+
+export type CreateFileOfferRequest = {
+  recipientID: PlayerID;
+  fileName: string;
+  fileID?: FileID;
+  mimeType?: string;
+  size?: number;
+  link?: string;
+};
+export type RespondToFileOfferRequest = { offerID: FileOfferID; response: 'accepted' | 'declined' };
+export type CancelFileOfferRequest = { offerID: FileOfferID };
+
+/** Acknowledgement sent back to the requesting client only */
+export type FileOfferAck = { isOK: true; offer: FileOffer } | { isOK: false; error: string };
+
+export type DroppedFileID = string;
+
+/** Location and ownership of an item dropped on the town map. */
+export interface DropLocation {
+  /** Unique identifier for this drop. */
+  id: DroppedFileID;
+  /** Optional short label shown on the map and in the drop list. */
+  label?: string;
+  /** Player who placed the drop. */
+  ownerID: PlayerID;
+  /** Display name of the player who placed the drop. */
+  ownerName: string;
+  /** Horizontal world coordinate where the item was dropped. */
+  x: number;
+  /** Vertical world coordinate where the item was dropped. */
+  y: number;
+  /** Epoch milliseconds when the item was placed. */
+  droppedAt: number;
+}
+
+/** A stored file lying on the ground. */
+export interface DroppedFile extends DropLocation {
+  /** Identifies the stored file this drop holds. */
+  fileID: FileID;
+  /** Original file name used for downloads. */
+  fileName: string;
+  /** Media type of the stored file. */
+  mimeType: string;
+  /** File size in bytes. */
+  size: number;
+}
+
+/** An HTTP(S) link lying on the ground. */
+export interface DroppedLink extends DropLocation {
+  /** Validated destination URL. */
+  link: string;
+}
+
+export type DroppedItem = DroppedFile | DroppedLink;
+export type DropFileRequest =
+  | { fileID: FileID; label?: string }
+  | { link: string; label?: string };
+export type PickUpFileRequest = { dropID: DroppedFileID };
+/** Identifies a drop the owner wants to remove. */
+export type DeleteDropRequest = { dropID: DroppedFileID };
+export type DeleteDropAck = { isOK: true } | { isOK: false; error: string };
+
+/**
+ * Why a file left the ground: someone picked it up, or its stored file no longer exists (for
+ * example, the town's files were cleared)
+ */
+export type FileDropRemoval = {
+  dropID: DroppedFileID;
+  reason: 'picked_up' | 'deleted' | 'unavailable';
+  /** Set when reason is `picked_up` */
+  pickedUpByID?: PlayerID;
+  pickedUpByName?: string;
+};
+
+export type DropFileAck = { isOK: true; drop: DroppedItem } | { isOK: false; error: string };
+/** On success, `file` is the file that is now in the requesting player's file storage */
+export type PickUpFileAck =
+  | { isOK: true; drop: DroppedFile; file: SharedFile }
+  | { isOK: true; drop: DroppedLink }
+  | { isOK: false; error: string };
+
 export interface ServerToClientEvents {
   playerMoved: (movedPlayer: Player) => void;
   playerDisconnect: (disconnectedPlayer: Player) => void;
@@ -261,6 +457,14 @@ export interface ServerToClientEvents {
   chatMessage: (message: ChatMessage) => void;
   interactableUpdate: (interactable: Interactable) => void;
   commandResponse: (response: InteractableCommandResponse) => void;
+  /** Sent only to the recipient of a new offer */
+  fileOfferReceived: (offer: FileOffer) => void;
+  /** Sent to both the sender and the recipient whenever an offer leaves `pending` */
+  fileOfferUpdated: (offer: FileOffer) => void;
+  /** Sent to the whole town when a player drops a file */
+  fileDropped: (drop: DroppedItem) => void;
+  /** Sent to the whole town when a dropped file is picked up or can no longer be picked up */
+  fileDropRemoved: (removal: FileDropRemoval) => void;
 }
 
 export interface ClientToServerEvents {
@@ -268,4 +472,19 @@ export interface ClientToServerEvents {
   playerMovement: (movementData: PlayerLocation) => void;
   interactableUpdate: (update: Interactable) => void;
   interactableCommand: (command: InteractableCommand & InteractableCommandBase) => void;
+  /** Creates an offer for a nearby recipient. */
+  createFileOffer: (request: CreateFileOfferRequest, ack: (result: FileOfferAck) => void) => void;
+  /** Accepts or declines a pending offer as its recipient. */
+  respondToFileOffer: (
+    request: RespondToFileOfferRequest,
+    ack: (result: FileOfferAck) => void,
+  ) => void;
+  /** Cancels a pending offer as its sender. */
+  cancelFileOffer: (request: CancelFileOfferRequest, ack: (result: FileOfferAck) => void) => void;
+  /** Places a file or link at the player's current location. */
+  dropFile: (request: DropFileRequest, ack: (result: DropFileAck) => void) => void;
+  /** Collects an item when the player is within pickup range. */
+  pickUpFile: (request: PickUpFileRequest, ack: (result: PickUpFileAck) => void) => void;
+  /** Removes one of the requesting player's own drops. */
+  deleteDrop: (request: DeleteDropRequest, ack: (result: DeleteDropAck) => void) => void;
 }

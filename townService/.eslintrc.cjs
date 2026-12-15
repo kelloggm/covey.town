@@ -50,4 +50,14 @@ module.exports = {
       },
     ],
   },
+  overrides: [
+    {
+      files: ['scripts/*.mjs'],
+      globals: { Blob: 'readonly', FormData: 'readonly' },
+      parserOptions: { project: './tsconfig.scripts.json' },
+      rules: {
+        'import/no-extraneous-dependencies': ['error', { devDependencies: true }],
+      },
+    },
+  ],
 };
