@@ -35,6 +35,18 @@ export interface TownCreateResponse {
   townUpdatePassword: string;
 }
 
+// Written with Claude Code (AI-assisted); transcript available on request
+/**
+ * Payload that is sent back to a client that is allowed to download a shared file
+ */
+export interface FileDownloadResponse {
+  /**
+   * A link that downloads the file. It stops working after a few minutes, so request a new one
+   * for each download.
+   */
+  url: string;
+}
+
 /**
  * Request body that specifies how to create a new town
  */

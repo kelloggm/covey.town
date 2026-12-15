@@ -17,9 +17,8 @@ import TownSelection from './TownSelection';
 const mockConnect = jest.fn(() => Promise.resolve());
 
 const mockToast = jest.fn();
-jest.mock('../VideoCall/VideoFrontend/hooks/useVideoContext/useVideoContext.ts', () => ({
-  __esModule: true, // this property makes it work
-  default: () => ({ connect: mockConnect }),
+jest.mock('../VideoCall/Agora/AgoraVideoProvider', () => ({
+  useAgoraVideo: () => ({ connect: mockConnect }),
 }));
 jest.mock('@chakra-ui/react', () => {
   const ui = jest.requireActual('@chakra-ui/react');
@@ -100,6 +99,9 @@ describe('Town Selection', () => {
   >;
   let mockedTownController: MockProxy<TownController.default>;
   const expectedProviderVideoToken = nanoid();
+  // The video channel is the town's ID, and the player joins it with their player ID
+  const expectedVideoChannel = nanoid();
+  const expectedUserID = nanoid();
 
   beforeAll(() => {
     mockTownsService = mock<TownsService>();
@@ -107,7 +109,11 @@ describe('Town Selection', () => {
     mockLoginController = mock<LoginController>();
     mockLoginController.townsService = mockTownsService;
 
-    mockedTownController = mockTownController({ providerVideoToken: expectedProviderVideoToken });
+    mockedTownController = mockTownController({
+      providerVideoToken: expectedProviderVideoToken,
+      townID: expectedVideoChannel,
+    });
+    Object.defineProperty(mockedTownController, 'userID', { value: expectedUserID });
 
     coveyTownControllerConstructorSpy = jest.spyOn(TownController, 'default');
   });
@@ -346,7 +352,13 @@ describe('Town Selection', () => {
             }),
           );
           await waitFor(() => expect(mockedTownController.connect).toBeCalled());
-          await waitFor(() => expect(mockConnect).toBeCalledWith(expectedProviderVideoToken));
+          await waitFor(() =>
+            expect(mockConnect).toBeCalledWith(
+              expectedProviderVideoToken,
+              expectedVideoChannel,
+              expectedUserID,
+            ),
+          );
           await waitFor(() =>
             expect(mockLoginController.setTownController).toBeCalledWith(mockedTownController),
           );
@@ -436,7 +448,13 @@ describe('Town Selection', () => {
                 );
 
                 await waitFor(() => expect(mockedTownController.connect).toBeCalled());
-                await waitFor(() => expect(mockConnect).toBeCalledWith(expectedProviderVideoToken));
+                await waitFor(() =>
+                  expect(mockConnect).toBeCalledWith(
+                    expectedProviderVideoToken,
+                    expectedVideoChannel,
+                    expectedUserID,
+                  ),
+                );
                 await waitFor(() =>
                   expect(mockLoginController.setTownController).toBeCalledWith(
                     mockedTownController,
@@ -629,7 +647,13 @@ describe('Town Selection', () => {
               }),
             );
             await waitFor(() => expect(mockedTownController.connect).toBeCalled());
-            await waitFor(() => expect(mockConnect).toBeCalledWith(expectedProviderVideoToken));
+            await waitFor(() =>
+              expect(mockConnect).toBeCalledWith(
+                expectedProviderVideoToken,
+                expectedVideoChannel,
+                expectedUserID,
+              ),
+            );
             await waitFor(() =>
               expect(mockLoginController.setTownController).toBeCalledWith(mockedTownController),
             );

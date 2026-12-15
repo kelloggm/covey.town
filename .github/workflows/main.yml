@@ -1,33 +1,106 @@
+# AI-assistance disclaimer: Developed with OpenAI Codex assistance.
 name: Covey.Town CI
-on: # Controls when the action will run.
-  # Triggers the workflow on push or pull request events but only for the master branch. If you want to trigger the action on other branches, add here
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
 
-  # Allows you to run this workflow manually from the Actions tab
+on:
+  push:
+    branches: [main, deployed_branch, ec2-deployment, 'milestone/**']
+  pull_request:
+    branches: [main, deployed_branch, 'milestone/**']
   workflow_dispatch:
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+permissions:
+  contents: read
+
 jobs:
-  build-and-test: #
-    # The type of runner that the job will run on
-    runs-on: ubuntu-20.04
-
-    # Steps represent a sequence of tasks that will be executed as part of the job
+  build-and-test:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-node@v3
+      - uses: actions/checkout@v4
         with:
-          node-version: '16'
+          ref: ${{ github.sha }}
+      - name: Test deployment script
+        run: |
+          bash -n scripts/deploy-ec2.sh
+          python3 scripts/test-deploy-ec2.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            townService/package-lock.json
+            frontend/package-lock.json
+            shared/package-lock.json
+      - name: Lint shared types
+        working-directory: shared
+        run: |
+          npm ci --include=dev
+          npm run lint
       - name: Build and test backend service
-        env: # Pass the Twilio secrets into environmental variables for the backend tests to use
-          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
-          TWILIO_API_AUTH_TOKEN: ${{ secrets.TWILIO_API_AUTH_TOKEN }}
-          TWILIO_API_KEY_SECRET: ${{ secrets.TWILIO_API_KEY_SECRET }}
-          TWILIO_API_KEY_SID: ${{ secrets.TWILIO_API_KEY_SID }}
-        run: cd townService; npm install && npm run prestart && npm run lint && npm test
-
+        working-directory: townService
+        run: |
+          npm ci --include=dev
+          npm run prestart
+          npm run lint
+          npm test -- --runInBand --testMatch '**/src/**/*.test.ts'
+          npm run build
+      - name: Install canvas build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev
       - name: Build and test frontend components
-        run: cd frontend; npm install && npm run prestart && npm run lint && npm test
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_TOWNS_SERVICE_URL: http://localhost:8081
+        run: |
+          npm ci --include=dev
+          npm run prestart
+          npm run lint
+          npm test -- --runInBand
+          npm run build
+
+  deploy:
+    name: Deploy to EC2
+    needs: build-and-test
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    concurrency:
+      group: covey-ec2-demo-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Deploy the checked commit
+        shell: bash
+        env:
+          EC2_APP_DIR: ${{ vars.EC2_APP_DIR || '/home/ubuntu/au26-003-team-03' }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
+          EC2_SSH_PORT: ${{ vars.EC2_SSH_PORT || '22' }}
+        run: |
+          set -euo pipefail
+          for setting in EC2_HOST EC2_USER EC2_SSH_KEY EC2_KNOWN_HOSTS; do
+            if [[ -z "${!setting}" ]]; then
+              echo "Missing deployment secret $setting" >&2
+              exit 1
+            fi
+          done
+          [[ "$EC2_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+          [[ "$EC2_HOST" =~ ^[a-zA-Z0-9.:-]+$ ]]
+          [[ "$EC2_SSH_PORT" =~ ^[0-9]+$ ]]
+          (( 10#$EC2_SSH_PORT >= 1 && 10#$EC2_SSH_PORT <= 65535 ))
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$EC2_SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$EC2_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          chmod 600 "$ssh_dir/key" "$ssh_dir/known_hosts"
+          printf -v remote_command 'bash -s -- %q %q' "$GITHUB_SHA" "$EC2_APP_DIR"
+          ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$ssh_dir/known_hosts" -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=20 \
+            -p "$EC2_SSH_PORT" -i "$ssh_dir/key" \
+            "$EC2_USER@$EC2_HOST" "$remote_command" < scripts/deploy-ec2.sh

@@ -8,43 +8,73 @@ You can view our reference deployment of the app at [app.covey.town](https://app
 
 The figure above depicts the high-level architecture of Covey.Town.
 The frontend client (in the `frontend` directory of this repository) uses the [PhaserJS Game Library](https://phaser.io) to create a 2D game interface, using tilemaps and sprites.
-The frontend implements video chat using the [Twilio Programmable Video](https://www.twilio.com/docs/video) API, and that aspect of the interface relies heavily on [Twilio's React Starter App](https://github.com/twilio/twilio-video-app-react). Twilio's React Starter App is packaged and reused under the Apache License, 2.0.
+The frontend implements video chat using [Agora's Video SDK for Web](https://docs.agora.io/en/realtime-media/rtc/reference/supported-platforms) (see `docs/video-agora.md`). Parts of the interface, such as chat, are adapted from [Twilio's React Starter App](https://github.com/twilio/twilio-video-app-react), which is packaged and reused under the Apache License, 2.0.
 
 A backend service (in the `townService` directory) implements the application logic: tracking which "towns" are available to be joined, and the state of each of those towns.
 
 ## Running this app locally
 
-Running the application locally entails running both the backend service and a frontend.
+Extract the ZIP and open a terminal in the project root. The app uses Node.js 18.18.2 and npm 9.x. If you use nvm, run `nvm install` and `nvm use` from the project root to select the Node version in `.nvmrc`.
 
-### Setting up the backend
+### Running the backend
 
-To run the backend, you will need a Twilio account. Twilio provides new accounts with $15 of credit, which is more than enough to get started.
-To create an account and configure your local environment:
+The backend works with its defaults for local file sharing. Create `townService/.env` if you want to change a setting below or enable video calls. [Agora setup](docs/video-agora.md)
 
-1. Go to [Twilio](https://www.twilio.com/) and create an account. You do not need to provide a credit card to create a trial account.
-2. Create an API key and secret (select "API Keys" on the left under "Settings")
-3. Create a `.env` file in the `townService` directory, setting the values as follows:
+| Variable | Description |
+| --- | --- |
+| `PORT` | Optional. Defaults to `8081`. |
+| `S3_BUCKET` | Optional. Uploads use local storage by default. |
+| `AGORA_APP_ID` | Required for video. App ID of your secured Agora project. |
+| `AGORA_APP_CERTIFICATE` | Required for video. Primary Certificate of that project. |
 
-| Config Value            | Description                               |
-| ----------------------- | ----------------------------------------- |
-| `TWILIO_ACCOUNT_SID`    | Visible on your twilio account dashboard. |
-| `TWILIO_API_KEY_SID`    | The SID of the new API key you created.   |
-| `TWILIO_API_KEY_SECRET` | The secret for the API key you created.   |
-| `TWILIO_API_AUTH_TOKEN` | Visible on your twilio account dashboard. |
+To install dependencies and start the backend for the first time:
 
-### Starting the backend
+```bash
+cd townService
+npm ci && npm run serve
+```
 
-Once your backend is configured, you can start it by running `npm start` in the `townService` directory (the first time you run it, you will also need to run `npm install`).
-The backend will automatically restart if you change any of the files in the `townService/src` directory.
-
-### Configuring the frontend
-
-Create a `.env` file in the `frontend` directory, with the line: `NEXT_PUBLIC_TOWNS_SERVICE_URL=http://localhost:8081` (if you deploy the towns service to another location, put that location here instead)
-
-For ease of debugging, you might also set the environmental variable `NEXT_PUBLIC_TOWN_DEV_MODE=true`. When set to `true`, the frontend will
-automatically connect to the town with the friendly name "DEBUG_TOWN" (creating one if needed), and will *not* try to connect to the Twilio API. This is useful if you want to quickly test changes to the frontend (reloading the page and re-acquiring video devices can be much slower than re-loading without Twilio).
+`npm ci` installs the locked backend dependencies. On later runs, use `npm run serve` by itself. `npm run serve` generates the API routes and spec, then starts the backend. Wait for `Listening on 8081` (or the port you configured) before starting the frontend.
 
 ### Running the frontend
 
-In the `frontend` directory, run `npm start` (again, you'll need to run `npm install` the very first time). After several moments (or minutes, depending on the speed of your machine), a browser will open with the frontend running locally.
-The frontend will automatically re-compile and reload in your browser if you change any files in the `frontend/src` directory.
+Create `frontend/.env` with the backend URL. If you enabled video, also set the matching Agora App ID.
+
+| Variable | Description |
+| --- | --- |
+| `NEXT_PUBLIC_TOWNS_SERVICE_URL` | Required. Set to `http://localhost:8081` or match your backend port. |
+| `NEXT_PUBLIC_AGORA_APP_ID` | Required for video. Use the same App ID as the backend. |
+
+Leave the backend running. Open a second terminal at the project root and select the same Node version.
+
+To install dependencies and start the frontend for the first time:
+
+```bash
+cd frontend
+npm ci && npm start
+```
+
+`npm ci` installs the locked frontend dependencies. On later runs, use `npm start` by itself. `npm start` generates the API client from the backend spec, then starts the frontend development server.
+
+Once the frontend is ready, open the app in your browser. To try file sharing between players, create a town and join it from a second browser session. [http://localhost:3000](http://localhost:3000)
+
+## Running the automated tests
+
+After installing the backend and frontend dependencies, run these commands from
+the project root. The commands generate the API files and run the same Jest
+suites as GitHub CI. The servers can be stopped.
+
+```bash
+(cd townService && npm run prestart && npm test -- --runInBand --testMatch '**/src/**/*.test.ts') &&
+(cd frontend && npm run prestart && npm test -- --runInBand)
+```
+
+[Find tests by feature and see the live verification results](docs/testing-file-sharing.md#automated-checks)
+
+## Sharing in a town
+
+- **Direct handoff.** Stand within three tiles of another player, select **Send to nearby player**, and choose a file or link. The recipient can accept or decline.
+- **Bulletin boards.** Walk up to a board and press **Space**. Create a post with a title and a file or HTTP(S) link. Board visitors can preview supported images and PDFs, download files, and open links.
+- **Floor drops.** Select **Drop a file here**, choose a file or link, and optionally add a short label. Nearby players can collect it with **Space** or **Pick up**, then use **My files** to download the file or open the link. The owner can remove a drop with **Delete drop**.
+
+[Repeatable feature checks](docs/testing-file-sharing.md)

@@ -1,8 +1,10 @@
+// AI-assistance disclaimer: Bulletin-board additions developed with OpenAI Codex assistance.
 import TownController from '../../classes/TownController';
 import TownGameScene from './TownGameScene';
 
 //TODO is there not some way to figure this out from generic types/supertypes?
 export type KnownInteractableTypes =
+  | 'bulletinBoard'
   | 'conversationArea'
   | 'viewingArea'
   | 'transporter'

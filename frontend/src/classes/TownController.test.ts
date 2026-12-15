@@ -1,6 +1,8 @@
+import axios from 'axios';
 import { mock, mockClear, MockProxy } from 'jest-mock-extended';
 import { nanoid } from 'nanoid';
 import { LoginController } from '../contexts/LoginControllerContext';
+import { ApiError, TownsService } from '../generated/client';
 import {
   EventNames,
   getEventListener,
@@ -11,9 +13,15 @@ import {
   ChatMessage,
   ConversationArea as ConversationAreaModel,
   CoveyTownSocket,
+  DroppedFile,
+  DropFileAck,
+  FileOffer,
+  FileOfferAck,
+  PickUpFileAck,
   Player as PlayerModel,
   PlayerLocation,
   ServerToClientEvents,
+  SharedFile,
   TownJoinResponse,
   ViewingArea,
 } from '../types/CoveyTownSocket';
@@ -163,6 +171,306 @@ describe('TownController', () => {
       testController.emitChatMessage(testMessage);
 
       expect(mockSocket.emit).toBeCalledWith('chatMessage', testMessage);
+    });
+    // Written with Claude Code (AI-assisted); transcript available on request
+    describe('uploadFile', () => {
+      const file = new File(['shared notes'], 'notes.txt', { type: 'text/plain' });
+      const uploadedFile: SharedFile = {
+        id: nanoid(),
+        fileName: 'notes.txt',
+        mimeType: 'text/plain',
+        size: 12,
+        uploaderID: nanoid(),
+        createdAt: Date.now(),
+      };
+      let post: jest.SpyInstance;
+      beforeEach(() => {
+        post = jest.spyOn(axios, 'post');
+      });
+      afterEach(() => {
+        post.mockRestore();
+      });
+      it('Uploads with the session token and returns file metadata', async () => {
+        post.mockResolvedValue({ data: uploadedFile });
+        await expect(testController.uploadFile(file)).resolves.toEqual(uploadedFile);
+        expect(post).toHaveBeenCalledTimes(1);
+        const [url, body, config] = post.mock.calls[0];
+        expect(url).toEqual(`test/towns/${townID}/files`);
+        expect((body as FormData).get('file')).toBeInstanceOf(File);
+        expect(config.headers).toEqual({ 'X-Session-Token': townJoinResponse.sessionToken });
+      });
+      it('Reports upload progress as a fraction of the file sent', async () => {
+        post.mockImplementation(async (_url, _body, config) => {
+          config.onUploadProgress({ loaded: 3, total: 12 });
+          config.onUploadProgress({ loaded: 12, total: 12 });
+          return { data: uploadedFile };
+        });
+        const onProgress = jest.fn();
+        await testController.uploadFile(file, onProgress);
+        expect(onProgress.mock.calls).toEqual([[0.25], [1]]);
+      });
+      it('Throws an error with the town service error when the upload is rejected', async () => {
+        post.mockRejectedValue({
+          isAxiosError: true,
+          response: { status: 413, data: { message: 'File is larger than 10 MB' } },
+        });
+        await expect(testController.uploadFile(file)).rejects.toThrow('File is larger than 10 MB');
+      });
+      it('Rethrows errors that have no reason from the townService', async () => {
+        const networkError = new Error('Network Error');
+        post.mockRejectedValue(networkError);
+        await expect(testController.uploadFile(file)).rejects.toBe(networkError);
+      });
+    });
+    // Written with Claude Code (AI-assisted); transcript available on request
+    describe('getFileDownloadURL', () => {
+      it('Returns a download link using the session token', async () => {
+        const fileID = nanoid();
+        const getFileDownloadUrl = jest
+          .spyOn(TownsService.prototype, 'getFileDownloadUrl')
+          .mockResolvedValue({ url: 'https://example.com/file' } as never);
+        await expect(testController.getFileDownloadURL(fileID)).resolves.toEqual(
+          'https://example.com/file',
+        );
+        expect(getFileDownloadUrl).toHaveBeenCalledWith(
+          townID,
+          fileID,
+          townJoinResponse.sessionToken,
+        );
+        getFileDownloadUrl.mockRestore();
+      });
+      it('Preserves download rejection messages', async () => {
+        const refused = new ApiError(
+          { method: 'GET', url: '/towns/{townID}/files/{fileID}' },
+          {
+            url: '',
+            ok: false,
+            status: 400,
+            statusText: 'Bad Request',
+            body: { message: 'This file is no longer available' },
+          },
+          'Bad Request',
+        );
+        const networkError = new Error('Network Error');
+        const getFileDownloadUrl = jest
+          .spyOn(TownsService.prototype, 'getFileDownloadUrl')
+          .mockRejectedValueOnce(refused as never)
+          .mockRejectedValueOnce(networkError as never);
+        await expect(testController.getFileDownloadURL(nanoid())).rejects.toThrow(
+          'This file is no longer available',
+        );
+        await expect(testController.getFileDownloadURL(nanoid())).rejects.toBe(networkError);
+        getFileDownloadUrl.mockRestore();
+      });
+    });
+    // Written with Claude Code (AI-assisted); transcript available on request
+    describe('Dropped files', () => {
+      const makeDrop = (overrides: Partial<DroppedFile> = {}): DroppedFile => ({
+        id: nanoid(),
+        fileID: nanoid(),
+        fileName: 'notes.txt',
+        mimeType: 'text/plain',
+        size: 12,
+        ownerID: nanoid(),
+        ownerName: 'Owner',
+        x: 10,
+        y: 20,
+        droppedAt: Date.now(),
+        ...overrides,
+      });
+      const ackNextRequestWith = (result: DropFileAck | PickUpFileAck) => {
+        mockSocket.emit.mockImplementationOnce((...args: unknown[]) => {
+          (args[args.length - 1] as (ackResult: unknown) => void)(result);
+          return mockSocket;
+        });
+      };
+      it('Tracks files that are dropped, once each, and tells listeners', () => {
+        const drop = makeDrop();
+        const listener = emitEventAndExpectListenerFiring('fileDropped', drop, 'fileDropsChanged', [
+          drop,
+        ]);
+        getEventListener(mockSocket, 'fileDropped')(drop);
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(testController.droppedFiles).toEqual([drop]);
+      });
+      it('Forgets files that leave the ground, and passes on the removed drop', () => {
+        const first = makeDrop();
+        const second = makeDrop();
+        getEventListener(mockSocket, 'fileDropped')(first);
+        getEventListener(mockSocket, 'fileDropped')(second);
+        const removed = jest.fn();
+        testController.addListener('fileDropRemoved', removed);
+        const removal = { dropID: first.id, reason: 'unavailable' as const };
+        getEventListener(mockSocket, 'fileDropRemoved')(removal);
+        expect(testController.droppedFiles).toEqual([second]);
+        expect(removed).toHaveBeenCalledWith(removal, first);
+      });
+      it('Asks the townService to drop a file and returns the drop', async () => {
+        const drop = makeDrop();
+        ackNextRequestWith({ isOK: true, drop });
+        await expect(testController.dropFile(drop.fileID)).resolves.toEqual(drop);
+        expect(mockSocket.emit).toHaveBeenCalledWith(
+          'dropFile',
+          { fileID: drop.fileID },
+          expect.any(Function),
+        );
+      });
+      it('Throws the town service error when a drop is refused', async () => {
+        ackNextRequestWith({ isOK: false, error: 'You already have 3 files on the ground' });
+        await expect(testController.dropFile('x')).rejects.toThrow(
+          'You already have 3 files on the ground',
+        );
+      });
+      it('Puts a picked up file in our file storage', async () => {
+        const drop = makeDrop();
+        const file: SharedFile = {
+          id: drop.fileID,
+          fileName: drop.fileName,
+          mimeType: drop.mimeType,
+          size: drop.size,
+          uploaderID: drop.ownerID,
+          createdAt: 0,
+        };
+        ackNextRequestWith({ isOK: true, drop, file });
+        const listener = jest.fn();
+        testController.addListener('fileStorageChanged', listener);
+        await expect(testController.pickUpFile(drop.id)).resolves.toEqual(file);
+        expect(mockSocket.emit).toHaveBeenCalledWith(
+          'pickUpFile',
+          { dropID: drop.id },
+          expect.any(Function),
+        );
+        expect(testController.fileStorage).toEqual([file]);
+        expect(listener).toHaveBeenCalledWith([file]);
+      });
+      it('Does not change our file storage when a pick-up is refused', async () => {
+        ackNextRequestWith({ isOK: false, error: 'You are too far away to pick that up' });
+        await expect(testController.pickUpFile('x')).rejects.toThrow('too far away');
+        expect(testController.fileStorage).toEqual([]);
+      });
+      it('Keeps a file we accepted from an offer in our file storage', () => {
+        const offer: FileOffer = {
+          id: nanoid(),
+          senderID: nanoid(),
+          recipientID: townJoinResponse.userID,
+          fileName: 'offered.txt',
+          fileID: nanoid(),
+          mimeType: 'text/plain',
+          size: 5,
+          status: 'accepted',
+          createdAt: 1,
+          expiresAt: 2,
+        };
+        getEventListener(mockSocket, 'fileOfferUpdated')(offer);
+        expect(testController.fileStorage).toEqual([
+          expect.objectContaining({ id: offer.fileID, fileName: 'offered.txt' }),
+        ]);
+        // Offers we sent, and offers that were declined, do not add anything
+        getEventListener(mockSocket, 'fileOfferUpdated')({ ...offer, recipientID: 'someone' });
+        getEventListener(mockSocket, 'fileOfferUpdated')({ ...offer, id: 'b', status: 'declined' });
+        expect(testController.fileStorage).toHaveLength(1);
+      });
+    });
+    describe('File offers', () => {
+      const makeOffer = (overrides: Partial<FileOffer> = {}): FileOffer => ({
+        id: nanoid(),
+        senderID: nanoid(),
+        recipientID: townJoinResponse.userID,
+        fileName: 'notes.txt',
+        fileID: nanoid(),
+        mimeType: 'text/plain',
+        size: 12,
+        status: 'pending',
+        createdAt: Date.now(),
+        expiresAt: Date.now() + 60000,
+        ...overrides,
+      });
+      /** Makes the socket answer the next emitted request with the given acknowledgement */
+      const ackNextRequestWith = (result: FileOfferAck) => {
+        mockSocket.emit.mockImplementationOnce((...args: unknown[]) => {
+          (args[args.length - 1] as (ackResult: FileOfferAck) => void)(result);
+          return mockSocket;
+        });
+      };
+
+      it('Tracks offers sent to us and forwards them to listeners', () => {
+        const offer = makeOffer();
+        emitEventAndExpectListenerFiring('fileOfferReceived', offer, 'fileOfferReceived', offer);
+        expect(testController.incomingFileOffers).toEqual([offer]);
+      });
+      it('Emits incomingFileOffersChanged with the offers in the order they arrived', () => {
+        const first = makeOffer();
+        const second = makeOffer();
+        const listener = getEventListener(mockSocket, 'fileOfferReceived');
+        const changed = jest.fn();
+        testController.addListener('incomingFileOffersChanged', changed);
+        listener(first);
+        listener(second);
+        expect(changed).toHaveBeenLastCalledWith([first, second]);
+      });
+      it('Drops an incoming offer once it is no longer pending, and forwards the update', () => {
+        const offer = makeOffer();
+        getEventListener(mockSocket, 'fileOfferReceived')(offer);
+        const changed = jest.fn();
+        testController.addListener('incomingFileOffersChanged', changed);
+        const expired = { ...offer, status: 'expired' as const };
+        emitEventAndExpectListenerFiring('fileOfferUpdated', expired, 'fileOfferUpdated', expired);
+        expect(testController.incomingFileOffers).toEqual([]);
+        expect(changed).toHaveBeenCalledWith([]);
+      });
+      it('Does not emit incomingFileOffersChanged for updates to offers we sent', () => {
+        const changed = jest.fn();
+        testController.addListener('incomingFileOffersChanged', changed);
+        const sent = makeOffer({ senderID: townJoinResponse.userID, status: 'accepted' });
+        emitEventAndExpectListenerFiring('fileOfferUpdated', sent, 'fileOfferUpdated', sent);
+        expect(changed).not.toHaveBeenCalled();
+      });
+      it('Sends createFileOffer and resolves with the new offer', async () => {
+        const offer = makeOffer();
+        const request = { recipientID: offer.recipientID, fileName: offer.fileName };
+        ackNextRequestWith({ isOK: true, offer });
+        await expect(testController.createFileOffer(request)).resolves.toEqual(offer);
+        expect(mockSocket.emit).toHaveBeenCalledWith(
+          'createFileOffer',
+          request,
+          expect.any(Function),
+        );
+      });
+      it('Sends respondToFileOffer and resolves with the updated offer', async () => {
+        const offer = makeOffer({ status: 'accepted' });
+        ackNextRequestWith({ isOK: true, offer });
+        await expect(testController.respondToFileOffer(offer.id, 'accepted')).resolves.toEqual(
+          offer,
+        );
+        expect(mockSocket.emit).toHaveBeenCalledWith(
+          'respondToFileOffer',
+          { offerID: offer.id, response: 'accepted' },
+          expect.any(Function),
+        );
+      });
+      it('Sends cancelFileOffer and resolves with the updated offer', async () => {
+        const offer = makeOffer({ status: 'canceled' });
+        ackNextRequestWith({ isOK: true, offer });
+        await expect(testController.cancelFileOffer(offer.id)).resolves.toEqual(offer);
+        expect(mockSocket.emit).toHaveBeenCalledWith(
+          'cancelFileOffer',
+          { offerID: offer.id },
+          expect.any(Function),
+        );
+      });
+      it('Rejects with the town service error when a request fails', async () => {
+        ackNextRequestWith({ isOK: false, error: 'Offer has expired' });
+        await expect(testController.respondToFileOffer(nanoid(), 'declined')).rejects.toThrow(
+          'Offer has expired',
+        );
+      });
+      it('Rejects if the townService does not answer in time', async () => {
+        jest.useFakeTimers({ doNotFake: ['performance'] });
+        const response = testController.cancelFileOffer(nanoid());
+        jest.runOnlyPendingTimers();
+        await expect(response).rejects.toThrow('Request timed out');
+        jest.useRealTimers();
+      });
     });
     it('Emits interactableAreasChanged when a conversation area is created', () => {
       const newConvArea = townJoinResponse.interactables.find(

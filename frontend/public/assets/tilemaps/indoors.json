@@ -589,6 +589,39 @@
                  "y":904.2207668969
                 }, 
                 {
+                 "height": 48,
+                 "id": 52,
+                 "name": "Community Board",
+                 "rotation": 0,
+                 "type": "BulletinBoardArea",
+                 "visible": true,
+                 "width": 96,
+                 "x": 3136,
+                 "y": 800
+                },
+                {
+                 "height": 48,
+                 "id": 53,
+                 "name": "Lecture Hall Board",
+                 "rotation": 0,
+                 "type": "BulletinBoardArea",
+                 "visible": true,
+                 "width": 96,
+                 "x": 2336,
+                 "y": 544
+                },
+                {
+                 "height": 48,
+                 "id": 54,
+                 "name": "Foyer Board",
+                 "rotation": 0,
+                 "type": "BulletinBoardArea",
+                 "visible": true,
+                 "width": 96,
+                 "x": 1600,
+                 "y": 832
+                },
+                {
                  "height":0,
                  "id":45,
                  "name":"Spawn Point",
@@ -629,7 +662,7 @@
          "y":0
         }],
  "nextlayerid":8,
- "nextobjectid":52,
+ "nextobjectid":55,
  "orientation":"orthogonal",
  "renderorder":"right-down",
  "tiledversion":"1.10.2",

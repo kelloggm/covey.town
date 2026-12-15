@@ -3,6 +3,8 @@ import * as fs from 'fs/promises';
 import { customAlphabet } from 'nanoid';
 import Town from '../town/Town';
 import { TownEmitterFactory } from '../types/CoveyTownSocket';
+import { logError } from '../Utils';
+import FileStore from './FileStore';
 
 function passwordMatches(provided: string, expected: string): boolean {
   if (provided === expected) {
@@ -139,6 +141,8 @@ export default class TownsStore {
     if (existingTown && passwordMatches(townUpdatePassword, existingTown.townUpdatePassword)) {
       this._towns = this._towns.filter(town => town !== existingTown);
       existingTown.disconnectAllPlayers();
+      // Written with Claude Code (AI-assisted); transcript available on request
+      FileStore.getInstance().deleteTownFiles(townID).catch(logError);
       return true;
     }
     return false;

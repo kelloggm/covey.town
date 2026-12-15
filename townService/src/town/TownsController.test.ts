@@ -1,8 +1,17 @@
+// AI-assistance disclaimer: Bulletin-board preview tests developed with OpenAI Codex assistance.
 import assert from 'assert';
+import Express from 'express';
+import * as fs from 'fs/promises';
 import { DeepMockProxy, mockDeep } from 'jest-mock-extended';
 import { nanoid } from 'nanoid';
+import os from 'os';
+import path from 'path';
+import { Readable } from 'stream';
 import { Town } from '../api/Model';
 import { ConversationArea, Interactable, TownEmitter, ViewingArea } from '../types/CoveyTownSocket';
+import FileStore, { FILE_NO_LONGER_AVAILABLE_MESSAGE } from '../lib/FileStore';
+import { FILE_TYPE_NOT_ALLOWED_MESSAGE } from '../lib/FileValidation';
+import LocalFileStorage, { INVALID_DOWNLOAD_LINK_MESSAGE } from '../lib/LocalFileStorage';
 import TownsStore from '../lib/TownsStore';
 import {
   createConversationForTesting,
@@ -66,12 +75,17 @@ describe('TownsController integration tests', () => {
     return ret;
   }
 
-  beforeAll(() => {
-    // Set the twilio tokens to dummy values so that the unit tests can run
-    process.env.TWILIO_API_AUTH_TOKEN = 'testing';
-    process.env.TWILIO_ACCOUNT_SID = 'ACtesting';
-    process.env.TWILIO_API_KEY_SID = 'testing';
-    process.env.TWILIO_API_KEY_SECRET = 'testing';
+  let filesDirectory: string;
+
+  beforeAll(async () => {
+    // Written with Claude Code (AI-assisted); transcript available on request
+    // Made-up Agora credentials, so players get a real (unusable) video token when they join
+    process.env.AGORA_APP_ID = '970CA35de60c44645bbae8a215061b33';
+    process.env.AGORA_APP_CERTIFICATE = '5CFd2fd1755d40ecb72977518be15d3b';
+    filesDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'covey-town-files-test-'));
+  });
+  afterAll(async () => {
+    await fs.rm(filesDirectory, { recursive: true, force: true });
   });
 
   beforeEach(async () => {
@@ -82,6 +96,7 @@ describe('TownsController integration tests', () => {
       return mockRoomEmitter;
     });
     TownsStore.initializeTownsStore(broadcastEmitter);
+    FileStore.initializeFileStore(new LocalFileStorage(filesDirectory));
     controller = new TownsController();
   });
   describe('createTown', () => {
@@ -360,6 +375,305 @@ describe('TownsController integration tests', () => {
         await expect(
           controller.createViewingArea(testingTown.townID, sessionToken, viewingArea),
         ).rejects.toThrow();
+      });
+    });
+  });
+  // Written with Claude Code (AI-assisted); transcript available on request
+  describe('Shared files', () => {
+    const notes = Buffer.from('shared notes');
+    let testingTown: TestTownData;
+    let uploaderToken: string;
+    let otherPlayerToken: string;
+
+    async function joinAndGetSessionToken(townID: string): Promise<string> {
+      const player = mockPlayer(townID);
+      await controller.joinTown(player.socket);
+      return getLastEmittedEvent(player.socket, 'initialize').sessionToken;
+    }
+
+    /**
+     * A request carrying an uploaded file, as multer leaves it for the controller: written to a
+     * temporary file, with its path and size
+     */
+    async function uploadRequest(
+      originalname = 'notes.txt',
+      mimetype = 'text/plain',
+      buffer = notes,
+    ): Promise<Express.Request> {
+      const tempPath = path.join(filesDirectory, `upload-${nanoid()}`);
+      await fs.writeFile(tempPath, buffer);
+      return {
+        file: { originalname, mimetype, path: tempPath, size: buffer.length },
+      } as Express.Request;
+    }
+
+    /** Whether a temporary upload file still exists */
+    async function exists(filePath: string): Promise<boolean> {
+      return fs.stat(filePath).then(
+        () => true,
+        () => false,
+      );
+    }
+
+    /** A request made to the town service at localhost:8081 */
+    const serviceRequest = {
+      protocol: 'http',
+      get: () => 'localhost:8081',
+    } as unknown as Express.Request;
+
+    async function readAll(stream: Readable): Promise<Buffer> {
+      const chunks: Buffer[] = [];
+      for await (const chunk of stream) {
+        chunks.push(chunk as Buffer);
+      }
+      return Buffer.concat(chunks);
+    }
+
+    beforeEach(async () => {
+      testingTown = await createTownForTesting(undefined, true);
+      uploaderToken = await joinAndGetSessionToken(testingTown.townID);
+      otherPlayerToken = await joinAndGetSessionToken(testingTown.townID);
+    });
+
+    describe('uploadFile', () => {
+      it('stores the file and returns it, uploaded by the requesting player', async () => {
+        const file = await controller.uploadFile(
+          testingTown.townID,
+          uploaderToken,
+          await uploadRequest(),
+        );
+        const town = TownsStore.getInstance().getTownByID(testingTown.townID);
+        expect(file).toMatchObject({
+          fileName: 'notes.txt',
+          mimeType: 'text/plain',
+          size: notes.length,
+          uploaderID: town?.getPlayerBySessionToken(uploaderToken)?.id,
+        });
+        expect(FileStore.getInstance().getFile(testingTown.townID, file.id)).toEqual(file);
+      });
+      it('Returns an error message if the town ID is invalid', async () => {
+        await expect(
+          controller.uploadFile(nanoid(), uploaderToken, await uploadRequest()),
+        ).rejects.toThrow('Invalid values specified');
+      });
+      it('Checks for a valid session token before storing the file', async () => {
+        await expect(
+          controller.uploadFile(testingTown.townID, nanoid(), await uploadRequest()),
+        ).rejects.toThrow('Invalid values specified');
+      });
+      it('Returns an error message if no file was sent', async () => {
+        await expect(
+          controller.uploadFile(testingTown.townID, uploaderToken, {} as Express.Request),
+        ).rejects.toThrow('A file is required');
+      });
+      it('Returns the validation error if the file is not allowed', async () => {
+        await expect(
+          controller.uploadFile(
+            testingTown.townID,
+            uploaderToken,
+            await uploadRequest('virus.exe', 'application/octet-stream'),
+          ),
+        ).rejects.toThrow(FILE_TYPE_NOT_ALLOWED_MESSAGE);
+      });
+      // Written with Claude Code (AI-assisted); transcript available on request
+      it('tells the town to delete the file if nothing uses it', async () => {
+        const town = TownsStore.getInstance().getTownByID(testingTown.townID);
+        assert(town);
+        const trackUpload = jest.spyOn(town, 'trackUpload');
+        const file = await controller.uploadFile(
+          testingTown.townID,
+          uploaderToken,
+          await uploadRequest(),
+        );
+        expect(trackUpload).toHaveBeenCalledWith(file.id);
+        trackUpload.mockRestore();
+      });
+      describe('deletes the temporary upload file', () => {
+        it('after storing the file', async () => {
+          const request = await uploadRequest();
+          await controller.uploadFile(testingTown.townID, uploaderToken, request);
+          expect(await exists(request.file?.path as string)).toBe(false);
+        });
+        it('when the file is rejected', async () => {
+          const request = await uploadRequest('virus.exe', 'application/octet-stream');
+          await expect(
+            controller.uploadFile(testingTown.townID, uploaderToken, request),
+          ).rejects.toThrow(FILE_TYPE_NOT_ALLOWED_MESSAGE);
+          expect(await exists(request.file?.path as string)).toBe(false);
+        });
+        it('when the session token is not valid', async () => {
+          const request = await uploadRequest();
+          await expect(
+            controller.uploadFile(testingTown.townID, nanoid(), request),
+          ).rejects.toThrow('Invalid values specified');
+          expect(await exists(request.file?.path as string)).toBe(false);
+        });
+        it('when storing the file fails', async () => {
+          const saveFile = jest
+            .spyOn(FileStore.getInstance(), 'saveFile')
+            .mockRejectedValue(new Error('S3 is down'));
+          const request = await uploadRequest();
+          await expect(
+            controller.uploadFile(testingTown.townID, uploaderToken, request),
+          ).rejects.toThrow('S3 is down');
+          expect(await exists(request.file?.path as string)).toBe(false);
+          saveFile.mockRestore();
+        });
+      });
+    });
+
+    describe('authenticated previews', () => {
+      const pdf = Buffer.from('%PDF-1.4\npreview contents\n%%EOF');
+      async function uploadPDF() {
+        return controller.uploadFile(
+          testingTown.townID,
+          uploaderToken,
+          await uploadRequest('handout.pdf', 'application/pdf', pdf),
+        );
+      }
+      it('streams PDFs inline using the same authorization as downloads', async () => {
+        const file = await uploadPDF();
+        const stream = await controller.previewFile(testingTown.townID, file.id, uploaderToken);
+        expect(await readAll(stream)).toEqual(pdf);
+        expect(controller.getHeaders()).toMatchObject({
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': "inline; filename*=UTF-8''handout.pdf",
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+      });
+      it('rejects invalid sessions, unauthorized players, and cross-town previews', async () => {
+        const file = await uploadPDF();
+        await expect(
+          controller.previewFile(testingTown.townID, file.id, 'invalid'),
+        ).rejects.toThrow();
+        await expect(
+          controller.previewFile(testingTown.townID, file.id, otherPlayerToken),
+        ).rejects.toThrow();
+        const other = await createTownForTesting(undefined, true);
+        const token = await joinAndGetSessionToken(other.townID);
+        await expect(controller.previewFile(other.townID, file.id, token)).rejects.toThrow();
+      });
+      it('rejects unsupported inline formats while retaining normal downloads', async () => {
+        const file = await controller.uploadFile(
+          testingTown.townID,
+          uploaderToken,
+          await uploadRequest(),
+        );
+        await expect(
+          controller.previewFile(testingTown.townID, file.id, uploaderToken),
+        ).rejects.toThrow('images and PDFs');
+        expect(
+          await controller.getFileDownloadURL(
+            testingTown.townID,
+            file.id,
+            uploaderToken,
+            serviceRequest,
+          ),
+        ).toHaveProperty('url');
+      });
+      it('revokes preview access after attachment deletion', async () => {
+        const file = await uploadPDF();
+        await FileStore.getInstance().deleteFile(testingTown.townID, file.id);
+        await expect(
+          controller.previewFile(testingTown.townID, file.id, uploaderToken),
+        ).rejects.toThrow();
+      });
+    });
+
+    describe('getFileDownloadURL and downloadFileContent', () => {
+      let fileID: string;
+      beforeEach(async () => {
+        fileID = (
+          await controller.uploadFile(testingTown.townID, uploaderToken, await uploadRequest())
+        ).id;
+      });
+
+      async function signedLink() {
+        const { url } = await controller.getFileDownloadURL(
+          testingTown.townID,
+          fileID,
+          uploaderToken,
+          serviceRequest,
+        );
+        const parsed = new URL(url);
+        return {
+          parsed,
+          expires: Number(parsed.searchParams.get('expires')),
+          signature: parsed.searchParams.get('signature') as string,
+        };
+      }
+
+      it('gives the uploader a full link to download the file from this server', async () => {
+        const { parsed } = await signedLink();
+        expect(parsed.origin).toBe('http://localhost:8081');
+        expect(parsed.pathname).toBe(`/towns/${testingTown.townID}/files/${fileID}/content`);
+      });
+      it('does not give a link to a player who is not allowed to download the file', async () => {
+        await expect(
+          controller.getFileDownloadURL(
+            testingTown.townID,
+            fileID,
+            otherPlayerToken,
+            serviceRequest,
+          ),
+        ).rejects.toThrow('Invalid values specified');
+      });
+      it('Checks for a valid session token before giving a link', async () => {
+        await expect(
+          controller.getFileDownloadURL(testingTown.townID, fileID, nanoid(), serviceRequest),
+        ).rejects.toThrow('Invalid values specified');
+      });
+      it('Returns an error message if there is no such file in the town', async () => {
+        await expect(
+          controller.getFileDownloadURL(
+            testingTown.townID,
+            nanoid(),
+            uploaderToken,
+            serviceRequest,
+          ),
+        ).rejects.toThrow(FILE_NO_LONGER_AVAILABLE_MESSAGE);
+        const otherTown = await createTownForTesting(undefined, true);
+        const otherTownToken = await joinAndGetSessionToken(otherTown.townID);
+        await expect(
+          controller.getFileDownloadURL(otherTown.townID, fileID, otherTownToken, serviceRequest),
+        ).rejects.toThrow(FILE_NO_LONGER_AVAILABLE_MESSAGE);
+      });
+      // Written with Claude Code (AI-assisted); transcript available on request
+      it('says a deleted file is no longer available, for links and previews', async () => {
+        await FileStore.getInstance().deleteFile(testingTown.townID, fileID);
+        await expect(
+          controller.getFileDownloadURL(testingTown.townID, fileID, uploaderToken, serviceRequest),
+        ).rejects.toThrow(FILE_NO_LONGER_AVAILABLE_MESSAGE);
+        await expect(
+          controller.previewFile(testingTown.townID, fileID, uploaderToken),
+        ).rejects.toThrow(FILE_NO_LONGER_AVAILABLE_MESSAGE);
+      });
+      it('sends the file as an attachment through a valid link', async () => {
+        const { expires, signature } = await signedLink();
+        const contents = await controller.downloadFileContent(
+          testingTown.townID,
+          fileID,
+          expires,
+          signature,
+        );
+        expect(await readAll(contents)).toEqual(notes);
+        expect(controller.getHeaders()).toEqual({
+          'Content-Type': 'text/plain',
+          'Content-Length': String(notes.length),
+          'Content-Disposition': "attachment; filename*=UTF-8''notes.txt",
+          'X-Content-Type-Options': 'nosniff',
+        });
+      });
+      it('refuses a link with an altered signature', async () => {
+        const { expires } = await signedLink();
+        await expect(
+          controller.downloadFileContent(testingTown.townID, fileID, expires, 'forged'),
+        ).rejects.toThrow(INVALID_DOWNLOAD_LINK_MESSAGE);
+      });
+      it('deletes files in the town when the town is deleted', async () => {
+        await controller.deleteTown(testingTown.townID, testingTown.townUpdatePassword);
+        expect(FileStore.getInstance().getFile(testingTown.townID, fileID)).toBeUndefined();
       });
     });
   });

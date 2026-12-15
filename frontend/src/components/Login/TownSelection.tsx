@@ -23,7 +23,7 @@ import {
 import { Town } from '../../generated/client';
 import useLoginController from '../../hooks/useLoginController';
 import TownController from '../../classes/TownController';
-import useVideoContext from '../VideoCall/VideoFrontend/hooks/useVideoContext/useVideoContext';
+import { useAgoraVideo } from '../VideoCall/Agora/AgoraVideoProvider';
 
 export default function TownSelection(): JSX.Element {
   const [userName, setUserName] = useState<string>('');
@@ -34,7 +34,7 @@ export default function TownSelection(): JSX.Element {
   const [isJoining, setIsJoining] = useState<boolean>(false);
   const loginController = useLoginController();
   const { setTownController, townsService } = loginController;
-  const { connect: videoConnect } = useVideoContext();
+  const { connect: videoConnect } = useAgoraVideo();
 
   const toast = useToast();
 
@@ -103,7 +103,8 @@ export default function TownSelection(): JSX.Element {
         await newController.connect();
         const videoToken = newController.providerVideoToken;
         assert(videoToken);
-        await videoConnect(videoToken);
+        // Agora: the town's ID is the channel, and the player's ID is their user account
+        await videoConnect(videoToken, newController.townID, newController.userID);
         setIsJoining(false);
         if (loadingToast) {
           toast.close(loadingToast);

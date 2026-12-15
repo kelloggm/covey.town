@@ -1,7 +1,11 @@
+// AI disclosure: parts of this file (file drop panel) were written with the help of Claude
+// (Anthropic). Claude transcripts can be provided if necessary.
 import { Heading, StackDivider, VStack } from '@chakra-ui/react';
 import React from 'react';
 import InteractableAreasList from './InteractableAreasList';
 import PlayersList from './PlayersList';
+import FileSenderPanel from './FileSenderPanel';
+import FileDropPanel from '../FileDrop/FileDropPanel';
 
 export default function SocialSidebar(): JSX.Element {
   return (
@@ -19,6 +23,8 @@ export default function SocialSidebar(): JSX.Element {
         Players In This Town
       </Heading>
       <PlayersList />
+      <FileSenderPanel />
+      <FileDropPanel />
       <InteractableAreasList />
     </VStack>
   );

@@ -1,28 +1,72 @@
+// AI-assistance disclaimer: Bulletin-board additions developed with OpenAI Codex assistance.
+// AI disclosure: parts of this file (file offer handling) were written with the help of Claude
+// (Anthropic). Claude transcripts can be provided if necessary.
 import { ITiledMap, ITiledMapObjectLayer } from '@jonbell/tiled-map-type-guard';
 import { nanoid } from 'nanoid';
 import { BroadcastOperator } from 'socket.io';
+import FileStore from '../lib/FileStore';
 import InvalidParametersError from '../lib/InvalidParametersError';
 import IVideoClient from '../lib/IVideoClient';
 import Player from '../lib/Player';
-import TwilioVideo from '../lib/TwilioVideo';
+import AgoraVideo from '../lib/AgoraVideo';
 import { isViewingArea } from '../TestUtils';
 import {
   ChatMessage,
   ConversationArea as ConversationAreaModel,
   CoveyTownSocket,
+  CancelFileOfferRequest,
+  CreateFileOfferRequest,
+  DeleteDropAck,
+  DeleteDropRequest,
+  DropFileAck,
+  DropFileRequest,
+  DroppedItem,
+  FileOffer,
+  FileOfferAck,
+  FileID,
   Interactable,
   InteractableCommand,
   InteractableCommandBase,
+  PlayerID,
+  PickUpFileAck,
+  PickUpFileRequest,
   PlayerLocation,
+  RespondToFileOfferRequest,
   ServerToClientEvents,
+  SharedFile,
   SocketData,
   ViewingArea as ViewingAreaModel,
 } from '../types/CoveyTownSocket';
 import { logError } from '../Utils';
+import BulletinBoardArea from './BulletinBoardArea';
 import ConversationArea from './ConversationArea';
+import createDropTileValidator from './DropTileValidation';
+import FileDropManager from './FileDropManager';
+import FileOfferManager from './FileOfferManager';
 import GameAreaFactory from './games/GameAreaFactory';
 import InteractableArea from './InteractableArea';
 import ViewingArea from './ViewingArea';
+
+/** The width and height of one map tile, in pixels (matches the tilemap's tilewidth/tileheight) */
+export const TILE_SIZE_PX = 32;
+
+/** The default radius, in tiles, used to decide whether two players are nearby */
+export const NEARBY_RADIUS_TILES = 3;
+
+// Written with Claude Code (AI-assisted); transcript available on request
+/**
+ * How long an uploaded file may go without being offered, dropped or posted before it is deleted.
+ * Long enough for a player to upload a file and then fill in a form before using it.
+ */
+export const UNUSED_UPLOAD_TTL_MS = 5 * 60 * 1000;
+
+// Written with Claude Code (AI-assisted); transcript available on request
+/**
+ * How long a file is kept after it reaches its recipient: an offer for it was accepted, or its drop
+ * was picked up. The recipient downloads it straight away, so this only needs to cover a retry.
+ * Without it, shared files would fill the town's storage until the town closes.
+ */
+export const HANDED_OFF_FILE_TTL_MS = 30 * 60 * 1000;
 
 /**
  * The Town class implements the logic for each town: managing the various events that
@@ -75,9 +119,11 @@ export default class Town {
   private _players: Player[] = [];
 
   /** The videoClient that this CoveyTown will use to provision video resources * */
-  private _videoClient: IVideoClient = TwilioVideo.getInstance();
+  private _videoClient: IVideoClient = AgoraVideo.getInstance();
 
   private _interactables: InteractableArea[] = [];
+
+  private _isWalkableDropTile?: (location: PlayerLocation) => boolean;
 
   private readonly _townID: string;
 
@@ -94,6 +140,52 @@ export default class Town {
   private _connectedSockets: Set<CoveyTownSocket> = new Set();
 
   private _chatMessages: ChatMessage[] = [];
+
+  /** Each player's own socket, used to send events to a single player rather than the town */
+  private _socketsByPlayerID: Map<PlayerID, CoveyTownSocket> = new Map();
+
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /** Timers that delete uploaded files nothing has used yet, by file ID */
+  private _unusedUploads: Map<FileID, NodeJS.Timeout> = new Map();
+
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /** Timers that delete files once they have been handed off to a recipient, by file ID */
+  private _handedOffFiles: Map<FileID, NodeJS.Timeout> = new Map();
+
+  private _fileOffers: FileOfferManager = new FileOfferManager({
+    getPlayer: id => this._players.find(p => p.id === id),
+    areNearby: (a, b) => this.getNearbyPlayers(a).includes(b),
+    getFile: fileID => {
+      const file = FileStore.getInstance().getFile(this._townID, fileID);
+      return file && { ...file, name: file.fileName };
+    },
+    isFileDropped: fileID => this._fileDrops.isFileDropped(fileID),
+    isFilePosted: fileID => this._isFilePosted(fileID),
+    onFileUnused: fileID => {
+      // A file lying on the ground is still needed, even if the offer for it was declined
+      if (!this._fileDrops.isFileDropped(fileID) && !this._isFilePosted(fileID)) {
+        FileStore.getInstance().deleteFile(this._townID, fileID).catch(logError);
+      }
+    },
+    notifyPlayer: (playerID, event, offer: FileOffer) =>
+      this._socketsByPlayerID.get(playerID)?.emit(event, offer),
+  });
+
+  private _fileDrops: FileDropManager = new FileDropManager({
+    getFile: fileID => FileStore.getInstance().getFile(this._townID, fileID),
+    hasPendingOffer: fileID => this._fileOffers.hasPendingOfferFor(fileID),
+    isFilePosted: fileID => this._isFilePosted(fileID),
+    validateLocation: location => {
+      if (this._isWalkableDropTile && !this._isWalkableDropTile(location)) {
+        throw new InvalidParametersError('You can only drop files on walkable tiles');
+      }
+      if (this._interactables.some(area => area.contains(location))) {
+        throw new InvalidParametersError('Move outside the area before dropping a file');
+      }
+    },
+    notifyDropped: drop => this._broadcastEmitter.emit('fileDropped', drop),
+    notifyRemoved: removal => this._broadcastEmitter.emit('fileDropRemoved', removal),
+  });
 
   constructor(
     friendlyName: string,
@@ -120,6 +212,7 @@ export default class Town {
     this._players.push(newPlayer);
 
     this._connectedSockets.add(socket);
+    this._socketsByPlayerID.set(newPlayer.id, socket);
 
     // Create a video token for this user to join this town
     newPlayer.videoToken = await this._videoClient.getTokenForTown(this._townID, newPlayer.id);
@@ -153,6 +246,109 @@ export default class Town {
         logError(err);
       }
     });
+
+    // File offers: each handler replies to the requesting client only, via its ack. Offer events
+    // for the other party go through the file offer manager, which targets the recipient alone.
+    const handleOffer = (ack: (result: FileOfferAck) => void, action: () => FileOffer) => {
+      if (typeof ack !== 'function') {
+        // Without an ack there is no one to reply to; ignore rather than crash the server
+        return;
+      }
+      try {
+        ack({ isOK: true, offer: action() });
+      } catch (err) {
+        if (err instanceof InvalidParametersError) {
+          ack({ isOK: false, error: err.message });
+        } else {
+          logError(err);
+          ack({ isOK: false, error: 'Unknown error' });
+        }
+      }
+    };
+    socket.on('createFileOffer', (request: CreateFileOfferRequest, ack) =>
+      handleOffer(ack, () => {
+        const offer = this._fileOffers.createOffer(
+          newPlayer,
+          request.recipientID,
+          request.fileName,
+          {
+            fileID: request.fileID,
+            mimeType: request.mimeType,
+            size: request.size,
+            link: request.link,
+          },
+        );
+        // Written with Claude Code (AI-assisted); transcript available on request
+        // The offer now deletes the file if it is declined, expires or is canceled
+        if (offer.fileID) {
+          this.claimUpload(offer.fileID);
+        }
+        return offer;
+      }),
+    );
+    socket.on('respondToFileOffer', (request: RespondToFileOfferRequest, ack) =>
+      handleOffer(ack, () => {
+        const offer = this._fileOffers.respondToOffer(newPlayer, request.offerID, request.response);
+        // Written with Claude Code (AI-assisted); transcript available on request
+        if (offer.status === 'accepted' && offer.fileID) {
+          this._expireHandedOffFile(offer.fileID);
+        }
+        return offer;
+      }),
+    );
+    socket.on('cancelFileOffer', (request: CancelFileOfferRequest, ack) =>
+      handleOffer(ack, () => this._fileOffers.cancelOffer(newPlayer, request.offerID)),
+    );
+
+    // Dropped files: like offers, each handler replies to the requesting client via its ack. The
+    // rest of the town learns about drops and pick-ups from the manager's broadcasts.
+    const handleDrop = <T extends { isOK: boolean }>(
+      ack: (result: T | { isOK: false; error: string }) => void,
+      action: () => T,
+    ) => {
+      if (typeof ack !== 'function') {
+        return;
+      }
+      try {
+        ack(action());
+      } catch (err) {
+        if (err instanceof InvalidParametersError) {
+          ack({ isOK: false, error: err.message });
+        } else {
+          logError(err);
+          ack({ isOK: false, error: 'Unknown error' });
+        }
+      }
+    };
+    socket.on('dropFile', (request: DropFileRequest, ack: (result: DropFileAck) => void) =>
+      handleDrop(ack, () => {
+        if (request && 'link' in request) {
+          const drop = this._fileDrops.dropLink(newPlayer, request.link, request.label);
+          return { isOK: true as const, drop };
+        }
+        const drop = this._fileDrops.dropFile(newPlayer, request?.fileID, request?.label);
+        // Written with Claude Code (AI-assisted); transcript available on request
+        // A file on the ground, or in the hands of whoever picks it up, is in use
+        this.claimUpload(drop.fileID);
+        return { isOK: true as const, drop };
+      }),
+    );
+    socket.on('deleteDrop', (request: DeleteDropRequest, ack: (result: DeleteDropAck) => void) =>
+      handleDrop(ack, () => {
+        const drop = this._fileDrops.deleteDrop(newPlayer, request?.dropID);
+        // Existing recipients may still need the file if its uploader dropped it again.
+        if ('fileID' in drop) this._expireHandedOffFile(drop.fileID);
+        return { isOK: true as const };
+      }),
+    );
+    socket.on('pickUpFile', (request: PickUpFileRequest, ack: (result: PickUpFileAck) => void) =>
+      handleDrop(ack, () => {
+        const pickedUp = this._fileDrops.pickUp(newPlayer, request?.dropID);
+        // Written with Claude Code (AI-assisted); transcript available on request
+        if (pickedUp.file) this._expireHandedOffFile(pickedUp.file.id);
+        return { isOK: true as const, ...pickedUp };
+      }),
+    );
 
     // Set up a listener to process updates to interactables.
     // Currently only knows how to process updates for ViewingArea's, and
@@ -226,6 +422,8 @@ export default class Town {
     if (player.location.interactableID) {
       this._removePlayerFromInteractable(player);
     }
+    this._fileOffers.cancelOffersFor(player.id);
+    this._socketsByPlayerID.delete(player.id);
     this._players = this._players.filter(p => p.id !== player.id);
     this._broadcastEmitter.emit('playerDisconnect', player.toPlayerModel());
   }
@@ -262,8 +460,91 @@ export default class Town {
     }
 
     player.location = location;
+    this._fileOffers.cancelOffersOutOfRange(player.id);
 
     this._broadcastEmitter.emit('playerMoved', player.toPlayerModel());
+  }
+
+  /**
+   * Finds the other players in this town who are within a given number of tiles of a player.
+   * Distance is the straight-line distance between the players' center points, so a player
+   * exactly `radiusInTiles` tiles away is included.
+   *
+   * @param player The player to search around. This player is never included in the result.
+   * @param radiusInTiles The search radius in tiles (defaults to NEARBY_RADIUS_TILES)
+   * @returns The nearby players, nearest first
+   */
+  public getNearbyPlayers(player: Player, radiusInTiles = NEARBY_RADIUS_TILES): Player[] {
+    const radiusPx = radiusInTiles * TILE_SIZE_PX;
+    const distanceTo = (other: Player) =>
+      Math.hypot(other.location.x - player.location.x, other.location.y - player.location.y);
+    return this._players
+      .filter(other => other.id !== player.id && distanceTo(other) <= radiusPx)
+      .sort((a, b) => distanceTo(a) - distanceTo(b));
+  }
+
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /**
+   * Starts the countdown after which an uploaded file is deleted, unless an offer, drop or post
+   * claims it first (@see claimUpload). Without this, a file whose offer is refused, or whose
+   * uploader closes the tab, would stay stored until the town closes.
+   *
+   * @param fileID The file that was just uploaded to this town
+   */
+  public trackUpload(fileID: FileID): void {
+    const timer = setTimeout(() => {
+      this._unusedUploads.delete(fileID);
+      // The file may already be gone, for example if the town's files were deleted
+      if (FileStore.getInstance().getFile(this._townID, fileID)) {
+        FileStore.getInstance().deleteFile(this._townID, fileID).catch(logError);
+      }
+    }, UNUSED_UPLOAD_TTL_MS);
+    // Like the offer timers, this must not keep the server process running
+    timer.unref();
+    this._unusedUploads.set(fileID, timer);
+  }
+
+  /**
+   * Marks an uploaded file as used, so it is no longer deleted as unused. From then on, whatever
+   * uses it (an offer, drop or post) is responsible for deleting it when it is removed.
+   *
+   * @param fileID The file being used
+   */
+  public claimUpload(fileID: FileID): void {
+    clearTimeout(this._unusedUploads.get(fileID));
+    this._unusedUploads.delete(fileID);
+  }
+
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /**
+   * Deletes a file HANDED_OFF_FILE_TTL_MS after it reaches a recipient, so files that have already
+   * been shared don't keep using the town's storage. Handing the same file off again restarts the
+   * countdown. A file that another offer is still waiting on, or that is on the ground or on a
+   * board, is kept.
+   *
+   * @param fileID The file that was just accepted or picked up
+   */
+  private _expireHandedOffFile(fileID: FileID): void {
+    clearTimeout(this._handedOffFiles.get(fileID));
+    const timer = setTimeout(() => {
+      this._handedOffFiles.delete(fileID);
+      if (this._fileOffers.hasPendingOfferFor(fileID)) {
+        // Someone else may still accept it, so give them the full time too
+        this._expireHandedOffFile(fileID);
+        return;
+      }
+      const files = FileStore.getInstance();
+      if (
+        files.getFile(this._townID, fileID) &&
+        !this._fileDrops.isFileDropped(fileID) &&
+        !this._isFilePosted(fileID)
+      ) {
+        files.deleteFile(this._townID, fileID).catch(logError);
+      }
+    }, HANDED_OFF_FILE_TTL_MS);
+    // Like the upload timers, this must not keep the server process running
+    timer.unref();
+    this._handedOffFiles.set(fileID, timer);
   }
 
   /**
@@ -351,6 +632,34 @@ export default class Town {
     return this.players.find(eachPlayer => eachPlayer.sessionToken === token);
   }
 
+  private _isFilePosted(fileID: FileID): boolean {
+    return this._interactables.some(
+      area => area instanceof BulletinBoardArea && area.hasFile(fileID),
+    );
+  }
+
+  // Written with Claude Code (AI-assisted); transcript available on request
+  /**
+   * Checks access to board attachments, the player's own uploads, and files received through
+   * sharing.
+   * @param player The authenticated town member requesting the file
+   * @param file The stored file whose download access is being checked
+   * @returns Whether the player is allowed to download the file
+   */
+  public canPlayerDownloadFile(player: Player, file: SharedFile): boolean {
+    return (
+      this._isFilePosted(file.id) ||
+      file.uploaderID === player.id ||
+      this._fileDrops.hasPickedUp(player.id, file.id) ||
+      this._fileOffers.hasAcceptedFile(file.id, player.id, file.uploaderID)
+    );
+  }
+
+  /** The files lying on the ground in this town right now */
+  public get droppedFiles(): DroppedItem[] {
+    return this._fileDrops.getDrops();
+  }
+
   /**
    * Find an interactable by its ID
    *
@@ -422,11 +731,26 @@ export default class Town {
       .filter(eachObject => eachObject.type === 'GameArea')
       .map(eachGameAreaObj => GameAreaFactory(eachGameAreaObj, this._broadcastEmitter));
 
+    const bulletinBoards = objectLayer.objects
+      .filter(object => object.type === 'BulletinBoardArea')
+      .map(object =>
+        BulletinBoardArea.fromMapObject(object, this._broadcastEmitter, {
+          getFile: fileID => FileStore.getInstance().getFile(this._townID, fileID),
+          isAvailable: fileID => this._unusedUploads.has(fileID),
+          claim: fileID => this.claimUpload(fileID),
+          remove: fileID => {
+            FileStore.getInstance().deleteFile(this._townID, fileID).catch(logError);
+          },
+        }),
+      );
+
     this._interactables = this._interactables
+      .concat(bulletinBoards)
       .concat(viewingAreas)
       .concat(conversationAreas)
       .concat(gameAreas);
     this._validateInteractables();
+    this._isWalkableDropTile = createDropTileValidator(map);
   }
 
   private _validateInteractables() {

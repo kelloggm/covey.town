@@ -1,15 +1,19 @@
+// AI-assistance disclaimer: Bulletin-board integration developed with OpenAI Codex assistance.
 import React from 'react';
 import Phaser from 'phaser';
 import { useEffect } from 'react';
 import useTownController from '../../hooks/useTownController';
 import SocialSidebar from '../SocialSidebar/SocialSidebar';
 import NewConversationModal from './interactables/NewCoversationModal';
+import BulletinBoardPanel from './interactables/BulletinBoardPanel';
 import TownGameScene from './TownGameScene';
 import GameAreaWrapper from './interactables/GamesArea';
 import useChatContext from '../VideoCall/VideoFrontend/hooks/useChatContext/useChatContext';
 import ChatWindow from '../VideoCall/VideoFrontend/components/ChatWindow/ChatWindow';
 import clsx from 'clsx';
 import { createStyles, makeStyles, Theme } from '@material-ui/core';
+// Written with Claude Code (AI-assisted); transcript available on request
+import IncomingFileOfferPopup from '../FileSharing/IncomingFileOfferPopup';
 
 const useStyles = makeStyles((theme: Theme) =>
   createStyles({
@@ -84,12 +88,14 @@ export default function TownMap(): JSX.Element {
   return (
     <div id='app-container'>
       <NewConversationModal />
+      <BulletinBoardPanel />
+      <IncomingFileOfferPopup />
       <GameAreaWrapper />
       <aside className={clsx(classes.chatWindowContainer, { [classes.hide]: !isChatWindowOpen })}>
         <ChatWindow />
       </aside>
 
-      <div id='map-container' />
+      <div id='map-container' tabIndex={-1} onPointerDown={event => event.currentTarget.focus()} />
       <div id='social-container'>
         <SocialSidebar />
       </div>
